@@ -61,7 +61,7 @@ def chat_client(provider: str) -> OpenAI:
         key = os.getenv("CORAL_API_KEY", "").strip()
         if not key:
             raise GenerationError("CORAL_API_KEY is not set in .env")
-        base = os.getenv("CORAL_BASE_URL", "https://inference.coralbricks.ai/v1").strip()
+        base = os.getenv("CORAL_BASE_URL", "").strip() or "https://inference.coralbricks.ai/v1"
         return OpenAI(api_key=key, base_url=base.rstrip("/"), timeout=120)
     key = os.getenv("OPENAI_API_KEY", "").strip()
     if not key:
