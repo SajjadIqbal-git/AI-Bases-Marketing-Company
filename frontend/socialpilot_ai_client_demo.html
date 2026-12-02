@@ -59,6 +59,7 @@ a.live-link{color:#315be0;font-weight:700;text-decoration:none}
     <select id="writerProvider" data-live="flow">
       <option value="coral">CoralBricks</option>
       <option value="openai">OpenAI</option>
+      <option value="gemini">Gemini</option>
     </select>
   </label>
   <button type="button" class="btn-primary js-generate" data-live="flow">2 · Generate post</button>
@@ -462,6 +463,7 @@ async function generatePost(event){
   body.set('brief', campaignBrief(fromOverview));
   body.set('model_coral', 'deepseek-v4.1-flash');
   body.set('model_openai', 'gpt-4o');
+  body.set('model_gemini', 'gemini-2.5-flash');
   const {response, payload}=await postJson('/studio/generate', body);
   if(!response.ok||!payload.ok){
    toast(payload.message||'Could not generate the post.');

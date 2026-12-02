@@ -156,6 +156,7 @@ def _studio_context(request: Request, company: dict) -> dict:
         "linkedin_ready": linkedin.configured(),
         "coral_models": generate.CORAL_MODELS,
         "openai_models": generate.OPENAI_MODELS,
+        "gemini_models": generate.GEMINI_MODELS,
         "flash": _pop_flash(request),
     }
 
@@ -321,6 +322,7 @@ def studio_generate(
     provider: str = Form("coral"),
     model_coral: str = Form(""),
     model_openai: str = Form(""),
+    model_gemini: str = Form(""),
     brief: str = Form(""),
 ):
     company = _require_company(request)
@@ -331,8 +333,13 @@ def studio_generate(
                 status_code=401,
             )
         return company
-    provider = "openai" if provider == "openai" else "coral"
-    model = generate.resolve_model(provider, model_openai if provider == "openai" else model_coral)
+    provider = provider if provider in ("coral", "openai", "gemini") else "coral"
+    selected_model = {
+        "coral": model_coral,
+        "openai": model_openai,
+        "gemini": model_gemini,
+    }[provider]
+    model = generate.resolve_model(provider, selected_model)
     previous = db.latest_draft(company["id"])
     avoid = previous["angle"] if previous else ""
     try:
@@ -349,7 +356,11 @@ def studio_generate(
             alt_text=edited["alt_text"],
         )
         image_path = db.IMAGE_DIR / f"draft-{draft['id']}.png"
-        generate.render_image(generate.image_prompt(company, edited["image_brief"]), str(image_path))
+        generate.render_image(
+            generate.image_prompt(company, edited["image_brief"]),
+            str(image_path),
+            provider=provider,
+        )
         db.update_draft(draft["id"], company["id"], image_path=str(image_path))
         message = "A new post is ready. Edit the caption, then approve it."
         ok = True
@@ -379,12 +390,16 @@ def studio_caption(
     if draft is None or not caption:
         _flash(request, "Choose a caption first.")
         return RedirectResponse("/studio", status_code=303)
-    provider = draft["provider"] if draft["provider"] in ("coral", "openai") else "openai"
+    provider = draft["provider"] if draft["provider"] in ("coral", "openai", "gemini") else "openai"
     model = draft["model"] or generate.DEFAULTS[provider]
     try:
         edited = generate.edit_caption(company, provider, model, caption, "")
         image_path = db.IMAGE_DIR / f"draft-{draft['id']}.png"
-        generate.render_image(generate.image_prompt(company, edited["image_brief"]), str(image_path))
+        generate.render_image(
+            generate.image_prompt(company, edited["image_brief"]),
+            str(image_path),
+            provider=provider,
+        )
         db.update_draft(
             draft["id"],
             company["id"],

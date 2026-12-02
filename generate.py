@@ -20,12 +20,20 @@ OPENAI_MODELS = [
     "gpt-4.1",
     "gpt-4.1-mini",
 ]
+GEMINI_MODELS = [
+    "gemini-2.5-flash",
+    "gemini-2.5-pro",
+    "gemini-2.5-flash-lite",
+    "gemini-2.0-flash",
+]
 DEFAULTS = {
     "coral": "deepseek-v4.1-flash",
     "openai": "gpt-4o",
+    "gemini": "gemini-2.5-flash",
 }
 # gpt-image-1 was shut down on 2026-10-23.
 IMAGE_MODEL = "gpt-image-2.5-sunburst"
+GEMINI_IMAGE_MODEL = "gemini-2.5-flash-image"
 
 BANNED = (
     "excited to announce",
@@ -46,14 +54,20 @@ class GenerationError(Exception):
 def provider_for_model(model: str) -> str:
     if model in OPENAI_MODELS or model.startswith("gpt-"):
         return "openai"
+    if model in GEMINI_MODELS or model.startswith("gemini-"):
+        return "gemini"
     return "coral"
 
 
 def resolve_model(provider: str, model: str | None) -> str:
-    allowed = CORAL_MODELS if provider == "coral" else OPENAI_MODELS
+    allowed = {
+        "coral": CORAL_MODELS,
+        "openai": OPENAI_MODELS,
+        "gemini": GEMINI_MODELS,
+    }.get(provider, CORAL_MODELS)
     if model in allowed:
         return model
-    return DEFAULTS[provider]
+    return DEFAULTS.get(provider, DEFAULTS["coral"])
 
 
 def chat_client(provider: str) -> OpenAI:
@@ -63,6 +77,15 @@ def chat_client(provider: str) -> OpenAI:
             raise GenerationError("CORAL_API_KEY is not set in .env")
         base = os.getenv("CORAL_BASE_URL", "").strip() or "https://inference.coralbricks.ai/v1"
         return OpenAI(api_key=key, base_url=base.rstrip("/"), timeout=120)
+    if provider == "gemini":
+        key = os.getenv("GEMINI_API_KEY", "").strip()
+        if not key:
+            raise GenerationError("GEMINI_API_KEY is not set in .env")
+        base = (
+            os.getenv("GEMINI_BASE_URL", "").strip()
+            or "https://generativelanguage.googleapis.com/v1beta/openai/"
+        )
+        return OpenAI(api_key=key, base_url=base.rstrip("/") + "/", timeout=120)
     key = os.getenv("OPENAI_API_KEY", "").strip()
     if not key:
         raise GenerationError("OPENAI_API_KEY is not set in .env")
@@ -227,19 +250,37 @@ def image_prompt(company: dict[str, Any], image_brief: str) -> str:
     )
 
 
-def render_image(prompt: str, dest_path: str) -> None:
-    key = os.getenv("OPENAI_API_KEY", "").strip()
-    if not key:
-        raise GenerationError("OPENAI_API_KEY is not set, so the image cannot be created")
-    client = OpenAI(api_key=key, timeout=180)
-    try:
-        result = client.images.generate(
-            model=IMAGE_MODEL,
-            prompt=prompt,
-            size="1024x1024",
-            quality="medium",
-            n=1,
+def render_image(prompt: str, dest_path: str, provider: str = "openai") -> None:
+    if provider == "gemini":
+        key = os.getenv("GEMINI_API_KEY", "").strip()
+        if not key:
+            raise GenerationError("GEMINI_API_KEY is not set, so the image cannot be created")
+        base = (
+            os.getenv("GEMINI_BASE_URL", "").strip()
+            or "https://generativelanguage.googleapis.com/v1beta/openai/"
         )
+        client = OpenAI(api_key=key, base_url=base.rstrip("/") + "/", timeout=180)
+        kwargs: dict[str, Any] = {
+            "model": GEMINI_IMAGE_MODEL,
+            "prompt": prompt,
+            "size": "1024x1024",
+            "response_format": "b64_json",
+            "n": 1,
+        }
+    else:
+        key = os.getenv("OPENAI_API_KEY", "").strip()
+        if not key:
+            raise GenerationError("OPENAI_API_KEY is not set, so the image cannot be created")
+        client = OpenAI(api_key=key, timeout=180)
+        kwargs = {
+            "model": IMAGE_MODEL,
+            "prompt": prompt,
+            "size": "1024x1024",
+            "quality": "medium",
+            "n": 1,
+        }
+    try:
+        result = client.images.generate(**kwargs)
     except Exception as exc:
         raise GenerationError(f"Image error: {exc}") from exc
     item = result.data[0]

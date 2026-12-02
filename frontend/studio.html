@@ -13,6 +13,7 @@
         <div class="choices">
           <label class="choice"><input type="radio" name="provider" value="coral" checked> CoralBricks</label>
           <label class="choice"><input type="radio" name="provider" value="openai"> OpenAI</label>
+          <label class="choice"><input type="radio" name="provider" value="gemini"> Gemini</label>
         </div>
         <label class="model for-coral">Coral model
           <select name="model_coral">
@@ -25,6 +26,13 @@
           <select name="model_openai">
             {% for model in openai_models %}
             <option value="{{ model }}" {% if model == "gpt-4o" %}selected{% endif %}>{{ model }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label class="model for-gemini">Gemini model
+          <select name="model_gemini">
+            {% for model in gemini_models %}
+            <option value="{{ model }}" {% if model == "gemini-2.5-flash" %}selected{% endif %}>{{ model }}</option>
             {% endfor %}
           </select>
         </label>

@@ -169,8 +169,9 @@ fieldset {
 .choice { font-weight: 500; display: flex; align-items: center; gap: 0.45rem; }
 .choice input { width: auto; }
 
-.generate:has(input[value="openai"]:checked) .for-coral,
-.generate:has(input[value="coral"]:checked) .for-openai { display: none; }
+.generate:has(input[value="coral"]:checked) :is(.for-openai, .for-gemini),
+.generate:has(input[value="openai"]:checked) :is(.for-coral, .for-gemini),
+.generate:has(input[value="gemini"]:checked) :is(.for-coral, .for-openai) { display: none; }
 
 .card {
   background: var(--card);
