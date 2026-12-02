@@ -130,7 +130,7 @@ a.live-link{color:#315be0;font-weight:700;text-decoration:none}
         </label><div class="mockimage" id="creative"><span>Generate a post to see the image</span></div></div>
         <div class="postfoot"><span>♡ Like</span><span>▤ Comment</span><span>↗ Repost</span><span>➤ Send</span></div>
       </div>
-      <div class="actions"><button class="btn-light" type="button">Copy caption</button><button class="btn-light" type="button">Download image</button><button class="btn-soft js-approve" type="button" data-live="flow">✓ Approve draft</button><button class="btn-primary js-publish" type="button" data-live="flow">Publish now</button></div>
+      <div class="actions"><button class="btn-light" type="button">Copy caption</button><button class="btn-light" type="button" id="downloadImageBtn" data-live="flow">Download image</button><button class="btn-soft js-approve" type="button" data-live="flow">✓ Approve draft</button><button class="btn-primary js-publish" type="button" data-live="flow">Publish now</button></div>
       <div class="notice" id="linkedinHint">Checking the LinkedIn connection…</div>
     </div>
   </div>
@@ -461,9 +461,6 @@ async function generatePost(event){
   const fromOverview=!!(event&&event.currentTarget&&event.currentTarget.closest('#overview'));
   body.set('provider', provider);
   body.set('brief', campaignBrief(fromOverview));
-  body.set('model_coral', 'deepseek-v4.1-flash');
-  body.set('model_openai', 'gpt-4o');
-  body.set('model_gemini', 'gemini-2.5-flash');
   const {response, payload}=await postJson('/studio/generate', body);
   if(!response.ok||!payload.ok){
    toast(payload.message||'Could not generate the post.');
@@ -606,6 +603,13 @@ async function logout(){
  switchTab('brand');
  await loadLinkedIn();
 }
+document.getElementById('downloadImageBtn').addEventListener('click', ()=>{
+ if(linkedinState&&linkedinState.draft&&linkedinState.draft.download_url){
+  window.location.href=linkedinState.draft.download_url;
+  return;
+ }
+ toast('Generate a post image first.');
+});
 document.getElementById('logoutBtn').addEventListener('click', logout);
 document.getElementById('headerLogout').addEventListener('click', logout);
 document.getElementById('headerAccount').addEventListener('click', ()=>switchTab('brand'));

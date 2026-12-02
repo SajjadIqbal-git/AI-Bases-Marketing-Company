@@ -18,23 +18,41 @@
         <label class="model for-coral">Coral model
           <select name="model_coral">
             {% for model in coral_models %}
-            <option value="{{ model }}">{{ model }}</option>
+            <option value="{{ model }}" {% if loop.first %}selected{% endif %}>{{ model }}</option>
             {% endfor %}
           </select>
         </label>
         <label class="model for-openai">OpenAI model
           <select name="model_openai">
             {% for model in openai_models %}
-            <option value="{{ model }}" {% if model == "gpt-4o" %}selected{% endif %}>{{ model }}</option>
+            <option value="{{ model }}" {% if loop.first %}selected{% endif %}>{{ model }}</option>
             {% endfor %}
           </select>
         </label>
         <label class="model for-gemini">Gemini model
           <select name="model_gemini">
             {% for model in gemini_models %}
-            <option value="{{ model }}" {% if model == "gemini-2.5-flash" %}selected{% endif %}>{{ model }}</option>
+            <option value="{{ model }}" {% if loop.first %}selected{% endif %}>{{ model }}</option>
             {% endfor %}
           </select>
+        </label>
+        <label class="model">LinkedIn format
+          <select name="image_format">
+            {% for fmt in linkedin_formats %}
+            <option value="{{ fmt.key }}">{{ fmt.label }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label class="model">Visual style
+          <select name="visual_style">
+            <option value="auto" selected>Auto (variety &amp; topic-matched)</option>
+            {% for st in visual_styles %}
+            <option value="{{ st.key }}">{{ st.label }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label class="model">Topic or brief (optional)
+          <input type="text" name="brief" placeholder="e.g. Saudi female accountant in Riyadh office, ZATCA update">
         </label>
       </fieldset>
       <button type="submit" class="primary">Generate</button>
@@ -70,10 +88,31 @@
           <span>Posting to a personal profile</span>
         </div>
       </header>
-      {% if draft.image_path %}
+      {% if has_image %}
       <img src="/media/{{ draft.id }}" alt="{{ draft.alt_text or 'Generated post image' }}">
+      <div class="actions" style="padding: 0 1.25rem 0.5rem;">
+        <a href="/media/{{ draft.id }}?download=1" class="ghost" style="text-decoration:none; padding: 0.45rem 0.9rem; border-radius: 999px; border: 1px solid #d7cfc2;">Download image</a>
+      </div>
       {% else %}
-      <div class="missing">Image not ready</div>
+      <div class="missing">{% if draft.image_status == 'DELETED' %}Temporary image expired and deleted{% else %}Image not ready{% endif %}</div>
+      {% endif %}
+      {% if draft.quality_report or draft.image_status %}
+      <p class="meta" style="padding: 0 1.25rem;">
+        Format: {{ draft.image_format or 'square' }} · Style: {{ draft.visual_style or 'auto' }}{% if draft.quality_report %} ·
+        QA: {{ 'Passed' if draft.quality_report.passed else 'Needs review' }} ({{ draft.quality_report.dimensions }}){% endif %}{% if draft.image_status %} ·
+        Storage: {{ draft.image_status }}{% if draft.image_expires_at and draft.image_status != 'DELETED' %} (TTL until {{ draft.image_expires_at }}){% endif %}{% endif %}
+      </p>
+      {% endif %}
+      {% if not draft.linkedin_post_id %}
+      <form method="post" action="/studio/regenerate-image" class="publish" style="border-top: 1px solid #eee7dc; padding-top: 0.75rem;">
+        <input type="hidden" name="draft_id" value="{{ draft.id }}">
+        <input type="hidden" name="image_format" value="{{ draft.image_format or 'square' }}">
+        <input type="hidden" name="visual_style" value="{{ draft.visual_style or 'auto' }}">
+        <label class="caption-label">Image prompt (editable)
+          <textarea name="image_prompt" rows="3">{{ draft.image_prompt or '' }}</textarea>
+        </label>
+        <button type="submit" class="ghost">Regenerate image</button>
+      </form>
       {% endif %}
       {% if draft.linkedin_post_id %}
       <div class="publish">
@@ -100,7 +139,7 @@
         <div class="actions">
           <form method="post" action="/studio/publish" class="inline">
             <input type="hidden" name="draft_id" value="{{ draft.id }}">
-            <button type="submit" class="primary" {% if not linkedin or not draft.image_path %}disabled{% endif %}>Post to LinkedIn</button>
+            <button type="submit" class="primary" {% if not linkedin or not has_image %}disabled{% endif %}>Post to LinkedIn</button>
           </form>
           <form method="post" action="/studio/revise" class="inline">
             <input type="hidden" name="draft_id" value="{{ draft.id }}">

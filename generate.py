@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import io
 import json
 import os
 import re
@@ -8,32 +9,61 @@ from typing import Any
 
 import httpx
 from openai import OpenAI
+from PIL import Image, ImageDraw, ImageFilter, ImageOps, ImageStat
 
-CORAL_MODELS = [
-    "deepseek-v4.1-flash",
-    "deepseek-v4.1-flash-fast",
-    "deepseek-v4.1-flash-value",
-]
-OPENAI_MODELS = [
-    "gpt-4o",
-    "gpt-4o-mini",
-    "gpt-4.1",
-    "gpt-4.1-mini",
-]
-GEMINI_MODELS = [
-    "gemini-2.5-flash",
-    "gemini-2.5-pro",
-    "gemini-2.5-flash-lite",
-    "gemini-2.0-flash",
-]
-DEFAULTS = {
-    "coral": "deepseek-v4.1-flash",
-    "openai": "gpt-4o",
-    "gemini": "gemini-2.5-flash",
+from guidelines.brand_guidelines import BrandGuidelines, resolve_brand_guidelines
+from guidelines.prompt_builder import ImagePromptPlan, build_image_prompt
+from guidelines.quality_validator import QualityReport, validate_image_bytes, validate_prompt
+from guidelines.visual_styles import resolve_linkedin_format
+
+_FALLBACK_MODELS: dict[str, list[str]] = {
+    "coral": [
+        "deepseek-v4.1-flash",
+        "deepseek-v4.1-flash-fast",
+        "deepseek-v4.1-flash-value",
+    ],
+    "openai": [
+        "gpt-4o",
+        "gpt-4o-mini",
+        "gpt-4.1",
+        "gpt-4.1-mini",
+    ],
+    "gemini": [
+        "gemini-3.5-flash-lite",
+        "gemini-3.1-flash-lite",
+        "gemini-3-flash-preview",
+    ],
+}
+_MODEL_ENV_KEYS = {
+    "coral": "CORAL_MODELS",
+    "openai": "OPENAI_MODELS",
+    "gemini": "GEMINI_MODELS",
 }
 # gpt-image-1 was shut down on 2026-10-23.
-IMAGE_MODEL = "gpt-image-2.5-sunburst"
-GEMINI_IMAGE_MODEL = "gemini-2.5-flash-image"
+_FALLBACK_IMAGE_MODELS = {
+    "openai": "gpt-image-2.5-sunburst",
+    "gemini": "gemini-2.5-flash-image",
+}
+
+
+def models_for(provider: str) -> list[str]:
+    key = _MODEL_ENV_KEYS.get(provider, "CORAL_MODELS")
+    raw = os.getenv(key, "").strip()
+    if raw:
+        items = [item.strip() for item in raw.split(",") if item.strip()]
+        if items:
+            return items
+    return list(_FALLBACK_MODELS.get(provider, _FALLBACK_MODELS["coral"]))
+
+
+def default_model(provider: str) -> str:
+    return models_for(provider)[0]
+
+
+def image_model(provider: str = "openai") -> str:
+    if provider == "gemini":
+        return os.getenv("GEMINI_IMAGE_MODEL", "").strip() or _FALLBACK_IMAGE_MODELS["gemini"]
+    return os.getenv("OPENAI_IMAGE_MODEL", "").strip() or _FALLBACK_IMAGE_MODELS["openai"]
 
 BANNED = (
     "excited to announce",
@@ -52,22 +82,18 @@ class GenerationError(Exception):
 
 
 def provider_for_model(model: str) -> str:
-    if model in OPENAI_MODELS or model.startswith("gpt-"):
+    if model in models_for("openai") or model.startswith("gpt-"):
         return "openai"
-    if model in GEMINI_MODELS or model.startswith("gemini-"):
+    if model in models_for("gemini") or model.startswith("gemini-"):
         return "gemini"
     return "coral"
 
 
 def resolve_model(provider: str, model: str | None) -> str:
-    allowed = {
-        "coral": CORAL_MODELS,
-        "openai": OPENAI_MODELS,
-        "gemini": GEMINI_MODELS,
-    }.get(provider, CORAL_MODELS)
+    allowed = models_for(provider)
     if model in allowed:
         return model
-    return DEFAULTS.get(provider, DEFAULTS["coral"])
+    return allowed[0]
 
 
 def chat_client(provider: str) -> OpenAI:
@@ -240,17 +266,141 @@ def edit_caption(
     }
 
 
-def image_prompt(company: dict[str, Any], image_brief: str) -> str:
-    return (
-        "Editorial square photograph for a LinkedIn feed. "
-        "No words, no letters, no numbers, no logos, no watermarks, no screens, no mockups. "
-        f"Color mood only, not as painted text: {company['brand_colors']}. "
-        "One clear subject, natural light, high contrast, generous negative space. "
-        f"Scene: {image_brief}"
+def build_image_plan(
+    company: dict[str, Any],
+    image_brief: str,
+    *,
+    caption: str = "",
+    brief: str = "",
+    image_format: str = "square",
+    visual_style: str = "auto",
+    previous_style: str | None = None,
+) -> ImagePromptPlan:
+    brand = resolve_brand_guidelines(company)
+    plan = build_image_prompt(
+        company,
+        image_brief,
+        caption=caption,
+        brief=brief,
+        image_format=image_format,
+        visual_style=visual_style,
+        previous_style=previous_style,
+        brand=brand,
     )
+    errors = validate_prompt(plan)
+    if errors:
+        raise GenerationError("Cultural/brand prompt validation failed: " + "; ".join(errors))
+    return plan
 
 
-def render_image(prompt: str, dest_path: str, provider: str = "openai") -> None:
+def image_prompt(
+    company: dict[str, Any],
+    image_brief: str,
+    *,
+    caption: str = "",
+    brief: str = "",
+    image_format: str = "square",
+    visual_style: str = "auto",
+    previous_style: str | None = None,
+) -> str:
+    return build_image_plan(
+        company,
+        image_brief,
+        caption=caption,
+        brief=brief,
+        image_format=image_format,
+        visual_style=visual_style,
+        previous_style=previous_style,
+    ).prompt
+
+
+def _pick_logo_placement(
+    canvas: Image.Image,
+    logo_w: int,
+    logo_h: int,
+    margin: int,
+) -> tuple[int, int, float]:
+    """Choose the emptiest corner (never covering icons/subjects) and return (x, y, mean_luma)."""
+    cw, ch = canvas.size
+    gray = canvas.convert("L")
+    edges = gray.filter(ImageFilter.FIND_EDGES)
+    candidates = [
+        ("top_left", margin, margin, 0.0),
+        ("top_right", cw - logo_w - margin, margin, 2.0),
+        ("bottom_left", margin, ch - logo_h - margin, 4.0),
+        ("bottom_right", cw - logo_w - margin, ch - logo_h - margin, 4.0),
+    ]
+    best = (margin, margin, 255.0)
+    best_score = float("inf")
+    for _, x, y, tie_penalty in candidates:
+        box = (max(0, x), max(0, y), min(cw, x + logo_w), min(ch, y + logo_h))
+        edge_stat = ImageStat.Stat(edges.crop(box))
+        luma_stat = ImageStat.Stat(gray.crop(box))
+        # Lower edge mean + variance = emptier area; prefer lighter corners slightly too
+        busyness = edge_stat.mean[0] + edge_stat.stddev[0]
+        luma = luma_stat.mean[0]
+        darkness_penalty = 0.0 if luma >= 180 else 15.0
+        score = busyness + darkness_penalty + tie_penalty
+        if score < best_score:
+            best_score = score
+            best = (x, y, luma)
+    return best
+
+
+def _postprocess_image_bytes(
+    blob: bytes,
+    *,
+    image_format: str,
+    brand: BrandGuidelines | None,
+) -> tuple[bytes, bool]:
+    fmt = resolve_linkedin_format(image_format)
+    with Image.open(io.BytesIO(blob)) as raw_img:
+        canvas = ImageOps.fit(
+            raw_img.convert("RGBA"),
+            (fmt.width, fmt.height),
+            method=Image.Resampling.LANCZOS,
+        )
+    logo_applied = False
+    if brand and brand.logo_available and brand.logo_path:
+        with Image.open(brand.logo_path) as logo_raw:
+            logo = logo_raw.convert("RGBA")
+            target_w = max(120, int(fmt.width * 0.145))
+            ratio = target_w / max(1, logo.width)
+            target_h = max(1, int(logo.height * ratio))
+            logo = logo.resize((target_w, target_h), Image.Resampling.LANCZOS)
+            margin = max(24, int(fmt.width * 0.028))
+            x, y, luma = _pick_logo_placement(canvas, target_w, target_h, margin)
+            if luma >= 180:
+                canvas.alpha_composite(logo, (x, y))
+            else:
+                pad = max(8, int(target_w * 0.06))
+                badge_w, badge_h = target_w + pad * 2, target_h + pad * 2
+                bx = max(margin, min(fmt.width - badge_w - margin, x - pad))
+                by = max(margin, min(fmt.height - badge_h - margin, y - pad))
+                badge = Image.new("RGBA", (badge_w, badge_h), (0, 0, 0, 0))
+                draw = ImageDraw.Draw(badge)
+                draw.rounded_rectangle(
+                    (0, 0, badge_w - 1, badge_h - 1),
+                    radius=max(10, int(pad * 1.1)),
+                    fill=(255, 255, 255, 220),
+                )
+                badge.alpha_composite(logo, (pad, pad))
+                canvas.alpha_composite(badge, (bx, by))
+            logo_applied = True
+    out = io.BytesIO()
+    canvas.convert("RGB").save(out, format="PNG", optimize=True)
+    return out.getvalue(), logo_applied
+
+
+def render_image_bytes(
+    prompt: str,
+    provider: str = "openai",
+    *,
+    image_format: str = "square",
+    brand: BrandGuidelines | None = None,
+    plan: ImagePromptPlan | None = None,
+) -> tuple[bytes, QualityReport]:
+    fmt = resolve_linkedin_format(image_format)
     if provider == "gemini":
         key = os.getenv("GEMINI_API_KEY", "").strip()
         if not key:
@@ -261,7 +411,7 @@ def render_image(prompt: str, dest_path: str, provider: str = "openai") -> None:
         )
         client = OpenAI(api_key=key, base_url=base.rstrip("/") + "/", timeout=180)
         kwargs: dict[str, Any] = {
-            "model": GEMINI_IMAGE_MODEL,
+            "model": image_model("gemini"),
             "prompt": prompt,
             "size": "1024x1024",
             "response_format": "b64_json",
@@ -273,9 +423,9 @@ def render_image(prompt: str, dest_path: str, provider: str = "openai") -> None:
             raise GenerationError("OPENAI_API_KEY is not set, so the image cannot be created")
         client = OpenAI(api_key=key, timeout=180)
         kwargs = {
-            "model": IMAGE_MODEL,
+            "model": image_model("openai"),
             "prompt": prompt,
-            "size": "1024x1024",
+            "size": fmt.api_size,
             "quality": "medium",
             "n": 1,
         }
@@ -293,5 +443,16 @@ def render_image(prompt: str, dest_path: str, provider: str = "openai") -> None:
         blob = response.content
     else:
         raise GenerationError("The image API returned no file")
-    with open(dest_path, "wb") as handle:
-        handle.write(blob)
+    png_bytes, logo_applied = _postprocess_image_bytes(
+        blob,
+        image_format=fmt.key,
+        brand=brand,
+    )
+    report = validate_image_bytes(
+        png_bytes,
+        image_format=fmt.key,
+        brand=brand,
+        plan=plan,
+        logo_applied=logo_applied,
+    )
+    return png_bytes, report

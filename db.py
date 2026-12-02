@@ -9,7 +9,6 @@ from typing import Any, Iterator
 
 DATA_DIR = Path(__file__).resolve().parent / ".data"
 DB_PATH = DATA_DIR / "app.db"
-IMAGE_DIR = DATA_DIR / "images"
 _ready: set[str] = set()
 
 SCHEMA = """
@@ -69,7 +68,6 @@ def _now() -> str:
 
 def connect() -> sqlite3.Connection:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
-    IMAGE_DIR.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
@@ -98,8 +96,22 @@ def init_db() -> None:
 
 def _migrate(conn: sqlite3.Connection) -> None:
     columns = {row[1] for row in conn.execute("PRAGMA table_info(drafts)")}
-    if "approved" not in columns:
-        conn.execute("ALTER TABLE drafts ADD COLUMN approved INTEGER NOT NULL DEFAULT 0")
+    migrations = {
+        "approved": "ALTER TABLE drafts ADD COLUMN approved INTEGER NOT NULL DEFAULT 0",
+        "image_prompt": "ALTER TABLE drafts ADD COLUMN image_prompt TEXT",
+        "image_format": "ALTER TABLE drafts ADD COLUMN image_format TEXT",
+        "visual_style": "ALTER TABLE drafts ADD COLUMN visual_style TEXT",
+        "quality_report_json": "ALTER TABLE drafts ADD COLUMN quality_report_json TEXT",
+        "image_key": "ALTER TABLE drafts ADD COLUMN image_key TEXT",
+        "image_storage": "ALTER TABLE drafts ADD COLUMN image_storage TEXT",
+        "image_status": "ALTER TABLE drafts ADD COLUMN image_status TEXT",
+        "image_expires_at": "ALTER TABLE drafts ADD COLUMN image_expires_at TEXT",
+        "image_delete_attempts": "ALTER TABLE drafts ADD COLUMN image_delete_attempts INTEGER NOT NULL DEFAULT 0",
+        "image_deleted_at": "ALTER TABLE drafts ADD COLUMN image_deleted_at TEXT",
+    }
+    for col, sql in migrations.items():
+        if col not in columns:
+            conn.execute(sql)
 
 
 def _company_from_row(row: sqlite3.Row | None, *, include_secret: bool = False) -> dict[str, Any] | None:
@@ -295,14 +307,18 @@ def create_draft(
     captions: list[str],
     caption: str,
     alt_text: str,
+    image_prompt: str = "",
+    image_format: str = "square",
+    visual_style: str = "corporate_photography",
 ) -> dict[str, Any]:
     with session() as conn:
         cur = conn.execute(
             """
             INSERT INTO drafts (
                 company_id, angle, provider, model, captions_json, caption,
-                alt_text, image_path, linkedin_post_id, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)
+                alt_text, image_path, linkedin_post_id, created_at,
+                image_prompt, image_format, visual_style
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?)
             """,
             (
                 company_id,
@@ -313,6 +329,9 @@ def create_draft(
                 caption,
                 alt_text,
                 _now(),
+                image_prompt,
+                image_format,
+                visual_style,
             ),
         )
         draft_id = int(cur.lastrowid)
@@ -331,6 +350,14 @@ def update_draft(
     image_path: str | None = None,
     linkedin_post_id: str | None = None,
     approved: int | None = None,
+    image_prompt: str | None = None,
+    image_format: str | None = None,
+    visual_style: str | None = None,
+    quality_report_json: str | None = None,
+    image_key: str | None = None,
+    image_storage: str | None = None,
+    image_status: str | None = None,
+    image_expires_at: str | None = None,
 ) -> None:
     fields: list[str] = []
     values: list[Any] = []
@@ -349,6 +376,30 @@ def update_draft(
     if approved is not None:
         fields.append("approved = ?")
         values.append(1 if approved else 0)
+    if image_prompt is not None:
+        fields.append("image_prompt = ?")
+        values.append(image_prompt)
+    if image_format is not None:
+        fields.append("image_format = ?")
+        values.append(image_format)
+    if visual_style is not None:
+        fields.append("visual_style = ?")
+        values.append(visual_style)
+    if quality_report_json is not None:
+        fields.append("quality_report_json = ?")
+        values.append(quality_report_json)
+    if image_key is not None:
+        fields.append("image_key = ?")
+        values.append(image_key)
+    if image_storage is not None:
+        fields.append("image_storage = ?")
+        values.append(image_storage)
+    if image_status is not None:
+        fields.append("image_status = ?")
+        values.append(image_status)
+    if image_expires_at is not None:
+        fields.append("image_expires_at = ?")
+        values.append(image_expires_at)
     if not fields:
         return
     values.extend([draft_id, company_id])
@@ -356,6 +407,63 @@ def update_draft(
         conn.execute(
             f"UPDATE drafts SET {', '.join(fields)} WHERE id = ? AND company_id = ?",
             values,
+        )
+
+
+def list_expired_image_drafts(now_iso: str, *, max_retries: int = 5) -> list[dict[str, Any]]:
+    with session() as conn:
+        rows = conn.execute(
+            """
+            SELECT id, company_id, image_key, image_path, image_status, image_expires_at, image_delete_attempts
+            FROM drafts
+            WHERE image_expires_at IS NOT NULL
+              AND image_expires_at <= ?
+              AND COALESCE(image_status, '') NOT IN ('PUBLISHING', 'DELETED')
+              AND COALESCE(image_delete_attempts, 0) < ?
+              AND (COALESCE(image_key, '') != '' OR COALESCE(image_path, '') != '')
+            """,
+            (now_iso, max_retries),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def list_active_image_keys() -> set[str]:
+    with session() as conn:
+        rows = conn.execute(
+            """
+            SELECT image_key FROM drafts
+            WHERE image_key IS NOT NULL
+              AND image_key != ''
+              AND COALESCE(image_status, '') != 'DELETED'
+            """
+        ).fetchall()
+    return {str(row["image_key"]) for row in rows}
+
+
+def mark_image_deleted(draft_id: int, company_id: int) -> None:
+    with session() as conn:
+        conn.execute(
+            """
+            UPDATE drafts
+            SET image_status = 'DELETED',
+                image_path = NULL,
+                image_key = NULL,
+                image_deleted_at = ?
+            WHERE id = ? AND company_id = ?
+            """,
+            (_now(), draft_id, company_id),
+        )
+
+
+def record_image_delete_failure(draft_id: int, company_id: int) -> None:
+    with session() as conn:
+        conn.execute(
+            """
+            UPDATE drafts
+            SET image_delete_attempts = COALESCE(image_delete_attempts, 0) + 1
+            WHERE id = ? AND company_id = ?
+            """,
+            (draft_id, company_id),
         )
 
 
@@ -368,4 +476,9 @@ def _draft_from_row(row: sqlite3.Row | None) -> dict[str, Any] | None:
         data["captions"] = json.loads(raw)
     except json.JSONDecodeError:
         data["captions"] = []
+    raw_report = data.get("quality_report_json") or ""
+    try:
+        data["quality_report"] = json.loads(raw_report) if raw_report else None
+    except json.JSONDecodeError:
+        data["quality_report"] = None
     return data

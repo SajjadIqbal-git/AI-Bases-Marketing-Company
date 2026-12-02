@@ -1,20 +1,26 @@
 from __future__ import annotations
 
+import asyncio
+import json
 import os
 import secrets
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import bcrypt
 from dotenv import load_dotenv
 from fastapi import FastAPI, Form, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
 
 import db
 import generate
 import linkedin
+import temp_storage
+from guidelines.brand_guidelines import resolve_brand_guidelines
+from guidelines.visual_styles import LINKEDIN_FORMATS, VISUAL_STYLES
 
 load_dotenv()
 
@@ -22,7 +28,24 @@ ROOT = Path(__file__).resolve().parent
 FRONTEND = ROOT / "frontend"
 templates = Jinja2Templates(directory=str(FRONTEND))
 
-app = FastAPI(title="Postroom")
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    db.init_db()
+    stop_event = asyncio.Event()
+    cleanup_task = asyncio.create_task(temp_storage.cleanup_loop(stop_event))
+    try:
+        yield
+    finally:
+        stop_event.set()
+        cleanup_task.cancel()
+        try:
+            await cleanup_task
+        except asyncio.CancelledError:
+            pass
+
+
+app = FastAPI(title="Postroom", lifespan=lifespan)
 app.add_middleware(
     SessionMiddleware,
     secret_key=os.getenv("SESSION_SECRET", "").strip() or secrets.token_urlsafe(32),
@@ -38,9 +61,65 @@ app.add_middleware(
 )
 
 
-@app.on_event("startup")
-def _startup() -> None:
-    db.init_db()
+def _draft_has_image(draft: dict | None) -> bool:
+    if not draft:
+        return False
+    if draft.get("image_status") == temp_storage.STATUS_DELETED:
+        return False
+    key = (draft.get("image_key") or "").strip()
+    if key:
+        return temp_storage.get_storage().exists(key)
+    path = (draft.get("image_path") or "").strip()
+    return bool(path and Path(path).is_file())
+
+
+def _load_draft_image_bytes(draft: dict | None) -> bytes | None:
+    if not draft or draft.get("image_status") == temp_storage.STATUS_DELETED:
+        return None
+    key = (draft.get("image_key") or "").strip()
+    if key:
+        return temp_storage.get_storage().get_bytes(key)
+    path = (draft.get("image_path") or "").strip()
+    if path and Path(path).is_file():
+        return Path(path).read_bytes()
+    return None
+
+
+def _store_draft_image(
+    draft_id: int,
+    company_id: int,
+    png_bytes: bytes,
+    report_json: str,
+    *,
+    image_prompt: str | None = None,
+    image_format: str | None = None,
+    visual_style: str | None = None,
+    caption: str | None = None,
+    alt_text: str | None = None,
+    approved: int | None = None,
+) -> None:
+    db.update_draft(draft_id, company_id, image_status=temp_storage.STATUS_GENERATED)
+    storage = temp_storage.get_storage()
+    key = f"draft-{draft_id}-{secrets.token_hex(4)}.png"
+    expires_at = temp_storage.compute_expiry_iso()
+    stored_key = storage.put_bytes(key, png_bytes, expires_at=expires_at)
+    local_p = storage.local_path(stored_key)
+    db.update_draft(
+        draft_id,
+        company_id,
+        caption=caption,
+        alt_text=alt_text,
+        approved=approved,
+        image_prompt=image_prompt,
+        image_format=image_format,
+        visual_style=visual_style,
+        image_key=stored_key,
+        image_storage=storage.backend_name,
+        image_status=temp_storage.STATUS_UPLOADED,
+        image_expires_at=expires_at,
+        image_path=str(local_p) if local_p else "",
+        quality_report_json=report_json,
+    )
 
 
 def _flash(request: Request, message: str, kind: str = "error") -> None:
@@ -152,11 +231,14 @@ def _studio_context(request: Request, company: dict) -> dict:
         "title": "Studio",
         "company": company,
         "draft": draft,
+        "has_image": _draft_has_image(draft),
         "linkedin": connection,
         "linkedin_ready": linkedin.configured(),
-        "coral_models": generate.CORAL_MODELS,
-        "openai_models": generate.OPENAI_MODELS,
-        "gemini_models": generate.GEMINI_MODELS,
+        "coral_models": generate.models_for("coral"),
+        "openai_models": generate.models_for("openai"),
+        "gemini_models": generate.models_for("gemini"),
+        "linkedin_formats": list(LINKEDIN_FORMATS.values()),
+        "visual_styles": list(VISUAL_STYLES.values()),
         "flash": _pop_flash(request),
     }
 
@@ -194,7 +276,7 @@ def linkedin_status(request: Request):
     draft = db.latest_draft(company_id)
     draft_payload = None
     if draft:
-        has_image = bool(draft.get("image_path") and Path(draft["image_path"]).is_file())
+        has_image = _draft_has_image(draft)
         draft_payload = {
             "id": draft["id"],
             "caption": draft.get("caption") or "",
@@ -202,6 +284,13 @@ def linkedin_status(request: Request):
             "approved": bool(draft.get("approved")),
             "has_image": has_image,
             "image_url": f"/media/{draft['id']}" if has_image else None,
+            "download_url": f"/media/{draft['id']}?download=1" if has_image else None,
+            "image_prompt": draft.get("image_prompt") or "",
+            "image_format": draft.get("image_format") or "square",
+            "visual_style": draft.get("visual_style") or "",
+            "image_status": draft.get("image_status") or "",
+            "image_expires_at": draft.get("image_expires_at") or "",
+            "quality_report": draft.get("quality_report"),
             "linkedin_post_id": draft.get("linkedin_post_id") or "",
         }
     connected = bool(connection and connection.get("access_token") and connection.get("member_sub"))
@@ -324,6 +413,8 @@ def studio_generate(
     model_openai: str = Form(""),
     model_gemini: str = Form(""),
     brief: str = Form(""),
+    image_format: str = Form("square"),
+    visual_style: str = Form("auto"),
 ):
     company = _require_company(request)
     if isinstance(company, RedirectResponse):
@@ -342,10 +433,20 @@ def studio_generate(
     model = generate.resolve_model(provider, selected_model)
     previous = db.latest_draft(company["id"])
     avoid = previous["angle"] if previous else ""
+    previous_style = previous.get("visual_style") if previous else None
     try:
         plan = generate.strategize(company, provider, model, avoid, brief)
         chosen = plan["captions"][plan["recommended"]]
         edited = generate.edit_caption(company, provider, model, chosen, plan["art_direction"])
+        img_plan = generate.build_image_plan(
+            company,
+            edited["image_brief"],
+            caption=edited["caption"],
+            brief=brief,
+            image_format=image_format,
+            visual_style=visual_style,
+            previous_style=previous_style,
+        )
         draft = db.create_draft(
             company_id=company["id"],
             angle=plan["angle"],
@@ -354,15 +455,25 @@ def studio_generate(
             captions=plan["captions"],
             caption=edited["caption"],
             alt_text=edited["alt_text"],
+            image_prompt=img_plan.prompt,
+            image_format=img_plan.linkedin_format.key,
+            visual_style=img_plan.visual_style.key,
         )
-        image_path = db.IMAGE_DIR / f"draft-{draft['id']}.png"
-        generate.render_image(
-            generate.image_prompt(company, edited["image_brief"]),
-            str(image_path),
+        brand = resolve_brand_guidelines(company)
+        png_bytes, report = generate.render_image_bytes(
+            img_plan.prompt,
             provider=provider,
+            image_format=img_plan.linkedin_format.key,
+            brand=brand,
+            plan=img_plan,
         )
-        db.update_draft(draft["id"], company["id"], image_path=str(image_path))
-        message = "A new post is ready. Edit the caption, then approve it."
+        _store_draft_image(
+            draft["id"],
+            company["id"],
+            png_bytes,
+            json.dumps(report.to_dict()),
+        )
+        message = "A new post is ready. Review the caption and image, then approve it."
         ok = True
         status_code = 200
     except generate.GenerationError as exc:
@@ -391,21 +502,36 @@ def studio_caption(
         _flash(request, "Choose a caption first.")
         return RedirectResponse("/studio", status_code=303)
     provider = draft["provider"] if draft["provider"] in ("coral", "openai", "gemini") else "openai"
-    model = draft["model"] or generate.DEFAULTS[provider]
+    model = draft["model"] or generate.default_model(provider)
     try:
         edited = generate.edit_caption(company, provider, model, caption, "")
-        image_path = db.IMAGE_DIR / f"draft-{draft['id']}.png"
-        generate.render_image(
-            generate.image_prompt(company, edited["image_brief"]),
-            str(image_path),
-            provider=provider,
+        img_format = draft.get("image_format") or "square"
+        vis_style = draft.get("visual_style") or "auto"
+        img_plan = generate.build_image_plan(
+            company,
+            edited["image_brief"],
+            caption=edited["caption"],
+            image_format=img_format,
+            visual_style=vis_style,
         )
-        db.update_draft(
+        brand = resolve_brand_guidelines(company)
+        png_bytes, report = generate.render_image_bytes(
+            img_plan.prompt,
+            provider=provider,
+            image_format=img_plan.linkedin_format.key,
+            brand=brand,
+            plan=img_plan,
+        )
+        _store_draft_image(
             draft["id"],
             company["id"],
+            png_bytes,
+            json.dumps(report.to_dict()),
             caption=edited["caption"],
             alt_text=edited["alt_text"],
-            image_path=str(image_path),
+            image_prompt=img_plan.prompt,
+            image_format=img_plan.linkedin_format.key,
+            visual_style=img_plan.visual_style.key,
             approved=0,
         )
         _flash(request, "Caption and image updated. Approve it before posting.", "ok")
@@ -476,12 +602,13 @@ async def studio_publish(
         return _publish_result(request, "Generate a post before publishing.", ok=False)
     if not draft.get("approved"):
         return _publish_result(request, "Approve the caption before posting.", ok=False)
-    if not draft.get("image_path") or not Path(draft["image_path"]).is_file():
-        return _publish_result(request, "This draft has no image yet.", ok=False)
+    image_bytes = _load_draft_image_bytes(draft)
+    if not image_bytes:
+        return _publish_result(request, "This draft image is missing or expired. Regenerate the image first.", ok=False)
     connection = db.get_linkedin(company["id"])
     if not connection or not connection.get("access_token") or not connection.get("member_sub"):
         return _publish_result(request, "Connect LinkedIn before posting.", ok=False)
-    image_bytes = Path(draft["image_path"]).read_bytes()
+    db.update_draft(draft["id"], company["id"], image_status=temp_storage.STATUS_PUBLISHING)
     try:
         post_id = await linkedin.publish_image_post(
             access_token=connection["access_token"],
@@ -491,8 +618,29 @@ async def studio_publish(
             alt_text=draft.get("alt_text") or "",
         )
     except linkedin.LinkedInError as exc:
+        db.update_draft(
+            draft["id"],
+            company["id"],
+            image_status=temp_storage.STATUS_UPLOADED,
+            image_expires_at=temp_storage.compute_expiry_iso(),
+        )
         return _publish_result(request, str(exc), ok=False, status_code=502)
-    db.update_draft(draft["id"], company["id"], caption=caption[:3000], linkedin_post_id=post_id or "")
+    except Exception as exc:  # noqa: BLE001
+        db.update_draft(
+            draft["id"],
+            company["id"],
+            image_status=temp_storage.STATUS_UPLOADED,
+            image_expires_at=temp_storage.compute_expiry_iso(),
+        )
+        return _publish_result(request, f"Could not publish post: {exc}", ok=False, status_code=502)
+    db.update_draft(
+        draft["id"],
+        company["id"],
+        caption=caption[:3000],
+        linkedin_post_id=post_id or "",
+        image_status=temp_storage.STATUS_PUBLISHED,
+        image_expires_at=temp_storage.compute_expiry_iso(),
+    )
     return _publish_result(
         request,
         "Posted to your LinkedIn profile.",
@@ -501,17 +649,98 @@ async def studio_publish(
     )
 
 
+@app.post("/studio/regenerate-image")
+def studio_regenerate_image(
+    request: Request,
+    draft_id: int = Form(),
+    image_prompt: str = Form(""),
+    image_format: str = Form(""),
+    visual_style: str = Form(""),
+):
+    company = _require_company(request)
+    if isinstance(company, RedirectResponse):
+        if _wants_json(request):
+            return JSONResponse(
+                {"ok": False, "message": "Register or log in before regenerating."},
+                status_code=401,
+            )
+        return company
+    draft = db.get_draft(draft_id, company["id"])
+    if draft is None:
+        return _publish_result(request, "Generate a post before regenerating its image.", ok=False)
+    if draft.get("linkedin_post_id"):
+        return _publish_result(request, "This post is already on LinkedIn.", ok=False)
+
+    provider = draft["provider"] if draft["provider"] in ("coral", "openai", "gemini") else "openai"
+    fmt_key = image_format.strip() or draft.get("image_format") or "square"
+    style_key = visual_style.strip() or draft.get("visual_style") or "auto"
+    edited_prompt = image_prompt.strip()
+    brand = resolve_brand_guidelines(company)
+    img_plan = None
+    if not edited_prompt:
+        img_plan = generate.build_image_plan(
+            company,
+            draft.get("alt_text") or draft.get("caption") or "",
+            caption=draft.get("caption") or "",
+            image_format=fmt_key,
+            visual_style=style_key,
+        )
+        edited_prompt = img_plan.prompt
+    try:
+        png_bytes, report = generate.render_image_bytes(
+            edited_prompt,
+            provider=provider,
+            image_format=fmt_key,
+            brand=brand,
+            plan=img_plan,
+        )
+        _store_draft_image(
+            draft["id"],
+            company["id"],
+            png_bytes,
+            json.dumps(report.to_dict()),
+            image_prompt=edited_prompt,
+            image_format=fmt_key,
+            visual_style=img_plan.visual_style.key if img_plan else style_key,
+            approved=0,
+        )
+        return _publish_result(request, "Image regenerated. Review and approve before posting.", ok=True)
+    except generate.GenerationError as exc:
+        return _publish_result(request, str(exc), ok=False)
+    except Exception as exc:  # noqa: BLE001
+        return _publish_result(request, f"Could not regenerate the image: {exc}", ok=False)
+
+
 @app.get("/media/{draft_id}")
-def media(request: Request, draft_id: int):
+def media(request: Request, draft_id: int, download: bool = False):
     company_id = _company_id(request)
     if not company_id:
         return RedirectResponse("/login", status_code=303)
     draft = db.get_draft(draft_id, company_id)
-    if draft is None or not draft.get("image_path"):
+    if draft is None or draft.get("image_status") == temp_storage.STATUS_DELETED:
         return RedirectResponse("/studio", status_code=303)
-    path = Path(draft["image_path"])
-    if not path.is_file():
+    key = (draft.get("image_key") or "").strip()
+    if key:
+        storage = temp_storage.get_storage()
+        local_p = storage.local_path(key)
+        if local_p is not None:
+            if download:
+                return FileResponse(local_p, media_type="image/png", filename=f"postroom-draft-{draft_id}.png")
+            return FileResponse(local_p, media_type="image/png")
+        blob = storage.get_bytes(key)
+        if blob is not None:
+            headers = (
+                {"Content-Disposition": f'attachment; filename="postroom-draft-{draft_id}.png"'}
+                if download
+                else {}
+            )
+            return Response(content=blob, media_type="image/png", headers=headers)
         return RedirectResponse("/studio", status_code=303)
+    path = Path(draft["image_path"]) if draft.get("image_path") else None
+    if not path or not path.is_file():
+        return RedirectResponse("/studio", status_code=303)
+    if download:
+        return FileResponse(path, media_type="image/png", filename=f"postroom-draft-{draft_id}.png")
     return FileResponse(path, media_type="image/png")
 
 
