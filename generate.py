@@ -364,7 +364,9 @@ def _postprocess_image_bytes(
     if brand and brand.logo_available and brand.logo_path:
         with Image.open(brand.logo_path) as logo_raw:
             logo = logo_raw.convert("RGBA")
-            target_w = max(120, int(fmt.width * 0.145))
+            aspect = logo.width / max(1, logo.height)
+            width_ratio = 0.24 if aspect >= 2.0 else 0.145
+            target_w = max(120, int(fmt.width * width_ratio))
             ratio = target_w / max(1, logo.width)
             target_h = max(1, int(logo.height * ratio))
             logo = logo.resize((target_w, target_h), Image.Resampling.LANCZOS)
