@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import secrets
 from contextlib import asynccontextmanager
@@ -27,22 +28,41 @@ load_dotenv()
 ROOT = Path(__file__).resolve().parent
 FRONTEND = ROOT / "frontend"
 templates = Jinja2Templates(directory=str(FRONTEND))
+logger = logging.getLogger("postroom")
+_cleanup_task: asyncio.Task[None] | None = None
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    global _cleanup_task
     db.init_db()
     stop_event = asyncio.Event()
-    cleanup_task = asyncio.create_task(temp_storage.cleanup_loop(stop_event))
+    _cleanup_task = asyncio.create_task(temp_storage.cleanup_loop(stop_event))
     try:
         yield
     finally:
         stop_event.set()
-        cleanup_task.cancel()
-        try:
-            await cleanup_task
-        except asyncio.CancelledError:
-            pass
+        if _cleanup_task is not None:
+            _cleanup_task.cancel()
+            try:
+                await _cleanup_task
+            except asyncio.CancelledError:
+                pass
+        _cleanup_task = None
+
+
+def _env_bool(name: str, default: bool = False) -> bool:
+    raw = os.getenv(name, "").strip().lower()
+    if not raw:
+        return default
+    return raw in ("1", "true", "yes", "on")
+
+
+def _allowed_origins() -> list[str]:
+    raw = os.getenv("ALLOWED_ORIGINS", "").strip()
+    if not raw:
+        return []
+    return [origin.strip().rstrip("/") for origin in raw.split(",") if origin.strip()]
 
 
 app = FastAPI(title="Postroom", lifespan=lifespan)
@@ -50,10 +70,11 @@ app.add_middleware(
     SessionMiddleware,
     secret_key=os.getenv("SESSION_SECRET", "").strip() or secrets.token_urlsafe(32),
     same_site="lax",
-    https_only=False,
+    https_only=_env_bool("SESSION_HTTPS_ONLY", False),
 )
 app.add_middleware(
     CORSMiddleware,
+    allow_origins=_allowed_origins(),
     allow_origin_regex=r"https?://(localhost|127\.0\.0\.1)(:\d+)?",
     allow_credentials=True,
     allow_methods=["GET", "POST", "OPTIONS"],
@@ -241,6 +262,29 @@ def _studio_context(request: Request, company: dict) -> dict:
         "visual_styles": list(VISUAL_STYLES.values()),
         "flash": _pop_flash(request),
     }
+
+
+@app.get("/health")
+def health():
+    db_ok = False
+    try:
+        db.count_companies()
+        db_ok = True
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Health check DB error: %s", exc)
+    storage = temp_storage.get_storage()
+    cleanup_running = bool(_cleanup_task and not _cleanup_task.done())
+    ok = db_ok and cleanup_running
+    return JSONResponse(
+        {
+            "status": "ok" if ok else "degraded",
+            "db": db_ok,
+            "temp_storage_backend": storage.backend_name,
+            "image_retention_hours": temp_storage.retention_hours(),
+            "cleanup_task_running": cleanup_running,
+        },
+        status_code=200 if ok else 503,
+    )
 
 
 @app.get("/styles.css")
