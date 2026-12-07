@@ -1,0 +1,468 @@
+{% extends "base.html" %}
+{% block body %}
+{% include "nav.html" %}
+<main class="studio">
+  <section class="compose">
+    <p class="eyebrow">{{ company.company_name }} · Video Studio</p>
+    <h1>Create a branded video.</h1>
+    <p class="lede">{{ company.voice }}</p>
+    <div id="videoBanner" class="banner" hidden></div>
+
+    <form id="videoForm" class="generate">
+      <fieldset>
+        <legend>Generation mode</legend>
+        <div class="choices">
+          <label class="choice"><input type="radio" name="video_mode" value="realistic" checked> Realistic AI Video</label>
+          <label class="choice"><input type="radio" name="video_mode" value="animated"> Animated Video (Phase 8)</label>
+        </div>
+        <p id="animatedNotice" class="hint" hidden>
+          Template-based animated video rendering (FFmpeg/Blender) will be enabled in Phase 8. Switch to Realistic AI Video to submit jobs now.
+        </p>
+      </fieldset>
+
+      <div id="realisticControls" class="stack">
+        <label>Provider model
+          <select id="modelSelect" name="model"></select>
+        </label>
+
+        <div class="video-grid">
+          <label>Duration
+            <select id="durationSelect" name="duration"></select>
+          </label>
+          <label>Resolution
+            <select id="resolutionSelect" name="resolution"></select>
+          </label>
+        </div>
+
+        <label id="aspectWrap">Aspect ratio
+          <select id="aspectSelect" name="aspect_ratio"></select>
+        </label>
+        <p id="aspectInheritedHint" class="hint" hidden>
+          Image-to-Video automatically inherits the aspect ratio of the selected source image.
+        </p>
+
+        <label id="sourceDraftWrap" hidden>Source Postroom image
+          <select id="sourceDraftSelect" name="source_draft_id"></select>
+        </label>
+      </div>
+
+      <label>Brief / Scene idea <span>optional</span>
+        <textarea id="briefInput" rows="2" placeholder="Describe the business moment or campaign message."></textarea>
+      </label>
+      <div class="actions">
+        <button type="button" id="draftPromptBtn" class="ghost">Build Saudi-localized prompt</button>
+        <button type="button" id="aiPromptBtn" class="ghost">Draft prompt with AI</button>
+      </div>
+
+      <label>Video prompt
+        <textarea id="promptInput" name="prompt" rows="4" maxlength="2000" required placeholder="Use 'Build Saudi-localized prompt' or write your own scene description."></textarea>
+      </label>
+
+      <fieldset>
+        <legend>Audio, subtitles &amp; style preferences</legend>
+        <div class="video-grid">
+          <label>Visual style
+            <select id="visualStyleSelect" name="visual_style">
+              <option value="corporate">Corporate Executive</option>
+              <option value="architectural">Saudi Business Architecture</option>
+              <option value="editorial">Editorial Showcase</option>
+            </select>
+          </label>
+          <label>Background music
+            <select id="musicSelect" name="background_music">
+              <option value="none">None</option>
+              <option value="corporate">Subtle Corporate</option>
+              <option value="ambient">Minimal Ambient</option>
+              <option value="oud_modern">Modern Oud Instrumental</option>
+            </select>
+          </label>
+        </div>
+        <div class="video-grid">
+          <label>Voiceover language
+            <select id="voiceLangSelect" name="voiceover_language">
+              <option value="en" selected>English (default)</option>
+              <option value="ar">Arabic</option>
+              <option value="none">No voiceover</option>
+            </select>
+          </label>
+          <label>Subtitle language
+            <select id="subtitleLangSelect" name="subtitle_language">
+              <option value="none" selected>None</option>
+              <option value="en">English</option>
+              <option value="ar">Arabic</option>
+              <option value="both">English + Arabic</option>
+            </select>
+          </label>
+        </div>
+        <div class="video-grid">
+          <label>Voice gender
+            <select id="voiceGenderSelect" name="voice_gender">
+              <option value="female">Female</option>
+              <option value="male">Male</option>
+            </select>
+          </label>
+          <label>Voice tone
+            <select id="voiceToneSelect" name="voice_tone">
+              <option value="professional">Professional</option>
+              <option value="friendly">Friendly</option>
+              <option value="calm">Calm</option>
+              <option value="luxury">Luxury</option>
+            </select>
+          </label>
+        </div>
+        <p class="hint">Voiceover synthesis, subtitle burn-in, and music mixing will execute in Phases 5 and 7; preferences are saved with your job.</p>
+      </fieldset>
+
+      <div id="estimateBox" class="estimate-box">
+        <div>Estimated cost: <strong id="estimateCost">$0.0000</strong></div>
+        <div id="estimateMeta" class="hint">Select a model, duration, and resolution to calculate an estimate.</div>
+      </div>
+
+      <label class="checkline">
+        <input type="checkbox" id="costApproveCheck">
+        <span>I confirm the estimated generation cost above and authorize submitting this paid job.</span>
+      </label>
+
+      <button type="submit" id="submitVideoBtn" class="primary" disabled>Generate Video</button>
+    </form>
+  </section>
+
+  <section class="stage" aria-label="Video preview and job history">
+    <article class="card">
+      <header>
+        <span class="avatar" aria-hidden="true">{{ company.company_name[:1] }}</span>
+        <div>
+          <strong>{{ company.company_name }}</strong>
+          <span id="activeJobHeader">No active video selected</span>
+        </div>
+      </header>
+      <div id="previewStage">
+        <div class="missing">Submit a video job or select one from history to preview.</div>
+      </div>
+      <div id="activeJobActions" class="publish" hidden>
+        <p id="activeJobStatus" class="status-pill"></p>
+        <p id="activeJobInfo" class="hint"></p>
+        <div class="actions">
+          <a id="downloadLink" class="primary" style="text-decoration:none" hidden>Download MP4</a>
+          <button type="button" id="cancelJobBtn" class="ghost" hidden>Cancel Job</button>
+        </div>
+      </div>
+      <div class="alts">
+        <p>Recent video jobs (temporary 24h local storage)</p>
+        <div id="jobList" class="job-list">
+          <p class="hint">Loading jobs…</p>
+        </div>
+      </div>
+    </article>
+  </section>
+</main>
+
+<script>
+const MODELS = {{ models | tojson }};
+let selectedJobId = null;
+let pollTimer = null;
+
+function showBanner(msg, ok) {
+  const el = document.getElementById("videoBanner");
+  el.textContent = msg;
+  el.className = ok ? "banner ok" : "banner";
+  el.hidden = false;
+}
+
+function hideBanner() {
+  document.getElementById("videoBanner").hidden = true;
+}
+
+function currentMode() {
+  return document.querySelector('input[name="video_mode"]:checked').value;
+}
+
+function currentModelObj() {
+  const id = document.getElementById("modelSelect").value;
+  return MODELS.find(m => m.id === id) || MODELS[0];
+}
+
+function populateModels() {
+  const sel = document.getElementById("modelSelect");
+  sel.innerHTML = "";
+  MODELS.forEach(m => {
+    const label = m.mode === "text_to_video" ? `${m.id} (Text-to-Video)` : `${m.id} (Image-to-Video)`;
+    sel.add(new Option(label, m.id));
+  });
+  syncModelOptions();
+}
+
+function syncModelOptions() {
+  const m = currentModelObj();
+  const durSel = document.getElementById("durationSelect");
+  const resSel = document.getElementById("resolutionSelect");
+  const aspSel = document.getElementById("aspectSelect");
+
+  // Only show durations supported by the model (5, 10, 15 for H3; 6, 10 for Hailuo-02)
+  const wantedDurations = m.durations.filter(d => [5, 10, 15].includes(d));
+  const durList = wantedDurations.length ? wantedDurations : m.durations;
+  durSel.innerHTML = "";
+  durList.forEach(d => durSel.add(new Option(`${d} seconds`, String(d))));
+  durSel.value = durList.includes(m.default_duration) ? String(m.default_duration) : String(durList[0]);
+
+  resSel.innerHTML = "";
+  m.resolutions.forEach(r => resSel.add(new Option(r, r)));
+  resSel.value = m.default_resolution;
+
+  const isI2V = m.mode === "image_to_video";
+  document.getElementById("sourceDraftWrap").hidden = !isI2V;
+  document.getElementById("aspectWrap").hidden = m.inherits_image_aspect_ratio;
+  document.getElementById("aspectInheritedHint").hidden = !m.inherits_image_aspect_ratio;
+  if (!m.inherits_image_aspect_ratio) {
+    const allowed = ["16:9", "9:16", "1:1"].filter(a => m.aspect_ratios.includes(a));
+    aspSel.innerHTML = "";
+    allowed.forEach(a => aspSel.add(new Option(a, a)));
+  }
+  refreshEstimate();
+}
+
+function syncModeUI() {
+  const isAnim = currentMode() === "animated";
+  document.getElementById("animatedNotice").hidden = !isAnim;
+  document.getElementById("realisticControls").hidden = isAnim;
+  if (isAnim) {
+    document.getElementById("estimateCost").textContent = "$0.0000 (local Phase 8 template)";
+    document.getElementById("estimateMeta").textContent = "Animated rendering is not yet active (scheduled for Phase 8).";
+    document.getElementById("submitVideoBtn").disabled = true;
+  } else {
+    refreshEstimate();
+    syncSubmitEnabled();
+  }
+}
+
+function syncSubmitEnabled() {
+  const approved = document.getElementById("costApproveCheck").checked;
+  const isReal = currentMode() === "realistic";
+  document.getElementById("submitVideoBtn").disabled = !(approved && isReal);
+}
+
+async function refreshEstimate() {
+  if (currentMode() !== "realistic") return;
+  const m = currentModelObj();
+  const duration = Number(document.getElementById("durationSelect").value || m.default_duration);
+  const resolution = document.getElementById("resolutionSelect").value || m.default_resolution;
+  const resp = await fetch("/api/video/estimate", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json", "Accept": "application/json" },
+    body: JSON.stringify({ model: m.id, duration, resolution, scene_count: 1 }),
+  });
+  const data = await resp.json();
+  if (data.ok && data.estimate) {
+    const e = data.estimate;
+    document.getElementById("estimateCost").textContent = `$${Number(e.estimated_total_usd).toFixed(4)} USD (upper-bound est.)`;
+    document.getElementById("estimateMeta").textContent =
+      `${e.model} · ${e.resolution} · ${e.duration_seconds}s · max spend limit $${Number(e.max_spend_limit_usd).toFixed(2)}. ${e.assumptions[0] || ""}`;
+  }
+}
+
+async function loadSourceImages() {
+  const resp = await fetch("/api/video/source-images", { credentials: "same-origin" });
+  const data = await resp.json();
+  const sel = document.getElementById("sourceDraftSelect");
+  sel.innerHTML = "";
+  if (!data.ok || !data.images.length) {
+    sel.add(new Option("No generated Postroom images available yet", ""));
+    return;
+  }
+  data.images.forEach(img => {
+    sel.add(new Option(`#${img.id} · ${img.angle || img.caption || "Image"}`, String(img.id)));
+  });
+}
+
+async function suggestPrompt(useAi) {
+  hideBanner();
+  const m = currentModelObj();
+  const body = {
+    brief: document.getElementById("briefInput").value,
+    generation_mode: m.mode,
+    aspect_ratio: document.getElementById("aspectSelect").value || "16:9",
+    duration: Number(document.getElementById("durationSelect").value || m.default_duration),
+    use_ai: useAi,
+  };
+  const resp = await fetch("/api/video/prompt-suggest", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const data = await resp.json();
+  if (!data.ok) {
+    showBanner(data.message || "Could not build prompt.", false);
+    return;
+  }
+  document.getElementById("promptInput").value = data.prompt;
+  showBanner(
+    data.saudi_context_applied
+      ? "Saudi-localized brand prompt prepared."
+      : "Brand-aligned prompt prepared.",
+    true
+  );
+}
+
+function statusBadgeClass(status) {
+  if (status === "COMPLETED") return "status-pill ok";
+  if (status === "FAILED" || status === "EXPIRED") return "status-pill err";
+  if (status === "CANCEL_REQUESTED") return "status-pill warn";
+  return "status-pill";
+}
+
+function renderActiveJob(job) {
+  if (!job) return;
+  selectedJobId = job.id;
+  document.getElementById("activeJobHeader").textContent = `Job #${job.id} · ${job.model}`;
+  document.getElementById("activeJobActions").hidden = false;
+
+  const pill = document.getElementById("activeJobStatus");
+  pill.className = statusBadgeClass(job.status);
+  pill.textContent = job.cancellation_pending ? "CANCEL_REQUESTED (awaiting confirmation)" : job.status;
+
+  const info = [];
+  info.push(`Est: $${Number(job.estimated_cost_usd).toFixed(4)}`);
+  if (job.actual_cost_usd != null) info.push(`Actual: $${Number(job.actual_cost_usd).toFixed(4)}`);
+  if (job.expires_at) info.push(`Expires: ${job.expires_at}`);
+  if (job.error_message) info.push(job.error_message);
+  document.getElementById("activeJobInfo").textContent = info.join(" · ");
+
+  const dl = document.getElementById("downloadLink");
+  const cancelBtn = document.getElementById("cancelJobBtn");
+  const stage = document.getElementById("previewStage");
+
+  if (job.status === "COMPLETED" && job.assets && job.assets.length) {
+    const mediaUrl = job.assets[0].media_url;
+    stage.innerHTML = `<video class="video-preview" controls src="${mediaUrl}"></video>`;
+    dl.href = `${mediaUrl}?download=1`;
+    dl.hidden = false;
+  } else {
+    dl.hidden = true;
+    stage.innerHTML = `<div class="missing">Status: ${pill.textContent}</div>`;
+  }
+
+  const cancellable = ["QUEUED", "CLAIMED", "SUBMITTING", "PROCESSING", "DOWNLOADING"].includes(job.status);
+  cancelBtn.hidden = !cancellable;
+  cancelBtn.onclick = () => cancelJob(job.id);
+}
+
+async function loadJobs() {
+  const resp = await fetch("/api/video/jobs", { credentials: "same-origin" });
+  const data = await resp.json();
+  const list = document.getElementById("jobList");
+  if (!data.ok) {
+    list.innerHTML = `<p class="hint">Could not load jobs.</p>`;
+    return;
+  }
+  const jobs = data.jobs || [];
+  if (!jobs.length) {
+    list.innerHTML = `<p class="hint">No video jobs yet.</p>`;
+    return;
+  }
+  list.innerHTML = "";
+  let hasActive = false;
+  jobs.forEach(job => {
+    if (["QUEUED", "CLAIMED", "SUBMITTING", "PROCESSING", "DOWNLOADING", "CANCEL_REQUESTED"].includes(job.status)) {
+      hasActive = true;
+    }
+    const item = document.createElement("div");
+    item.className = "job-item";
+    item.innerHTML = `
+      <div class="actions" style="justify-content:space-between">
+        <strong>#${job.id} · ${job.generation_mode}</strong>
+        <span class="${statusBadgeClass(job.status)}">${job.cancellation_pending ? "CANCEL_REQUESTED" : job.status}</span>
+      </div>
+      <div class="hint">${job.model} · Est $${Number(job.estimated_cost_usd).toFixed(4)}</div>
+      <div class="actions">
+        <button type="button" class="text">Inspect</button>
+      </div>
+    `;
+    item.querySelector("button").addEventListener("click", () => renderActiveJob(job));
+    list.appendChild(item);
+  });
+
+  if (selectedJobId) {
+    const match = jobs.find(j => j.id === selectedJobId);
+    if (match) renderActiveJob(match);
+  } else {
+    renderActiveJob(jobs[0]);
+  }
+
+  if (hasActive && !pollTimer) {
+    pollTimer = setInterval(loadJobs, 3000);
+  } else if (!hasActive && pollTimer) {
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+}
+
+async function cancelJob(jobId) {
+  const resp = await fetch(`/api/video/jobs/${jobId}/cancel`, {
+    method: "POST",
+    credentials: "same-origin",
+  });
+  const data = await resp.json();
+  if (data.ok) {
+    showBanner(`Cancellation requested for job #${jobId}.`, true);
+    await loadJobs();
+  } else {
+    showBanner(data.message || "Could not cancel job.", false);
+  }
+}
+
+document.getElementById("videoForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  hideBanner();
+  const m = currentModelObj();
+  const payload = {
+    provider: "fal",
+    video_mode: currentMode(),
+    model: m.id,
+    generation_mode: m.mode,
+    prompt: document.getElementById("promptInput").value.trim(),
+    duration: Number(document.getElementById("durationSelect").value),
+    resolution: document.getElementById("resolutionSelect").value,
+    aspect_ratio: document.getElementById("aspectSelect").value || "16:9",
+    source_draft_id: m.mode === "image_to_video" ? (Number(document.getElementById("sourceDraftSelect").value) || null) : null,
+    visual_style: document.getElementById("visualStyleSelect").value,
+    voiceover_language: document.getElementById("voiceLangSelect").value,
+    voice_gender: document.getElementById("voiceGenderSelect").value,
+    voice_tone: document.getElementById("voiceToneSelect").value,
+    subtitle_language: document.getElementById("subtitleLangSelect").value,
+    background_music: document.getElementById("musicSelect").value,
+    cost_approved: document.getElementById("costApproveCheck").checked,
+  };
+  const resp = await fetch("/api/video/jobs", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json", "Accept": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = await resp.json();
+  if (!resp.ok || !data.ok) {
+    showBanner(data.message || "Could not create video job.", false);
+    return;
+  }
+  selectedJobId = data.job.id;
+  document.getElementById("costApproveCheck").checked = false;
+  syncSubmitEnabled();
+  showBanner(`Video job #${data.job.id} queued.`, true);
+  await loadJobs();
+});
+
+document.querySelectorAll('input[name="video_mode"]').forEach(el => el.addEventListener("change", syncModeUI));
+document.getElementById("modelSelect").addEventListener("change", syncModelOptions);
+document.getElementById("durationSelect").addEventListener("change", refreshEstimate);
+document.getElementById("resolutionSelect").addEventListener("change", refreshEstimate);
+document.getElementById("costApproveCheck").addEventListener("change", syncSubmitEnabled);
+document.getElementById("draftPromptBtn").addEventListener("click", () => suggestPrompt(false));
+document.getElementById("aiPromptBtn").addEventListener("click", () => suggestPrompt(true));
+
+populateModels();
+syncModeUI();
+loadSourceImages();
+loadJobs();
+</script>
+{% endblock %}

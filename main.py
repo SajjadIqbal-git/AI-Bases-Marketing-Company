@@ -22,7 +22,7 @@ import linkedin
 import temp_storage
 from guidelines.brand_guidelines import resolve_brand_guidelines
 from guidelines.visual_styles import LINKEDIN_FORMATS, VISUAL_STYLES
-from video.router import router as video_router
+from video.router import page_router as video_page_router, router as video_router
 from video.storage import video_cleanup_loop
 
 load_dotenv()
@@ -72,6 +72,7 @@ def _allowed_origins() -> list[str]:
 
 
 app = FastAPI(title="Postroom", lifespan=lifespan)
+app.include_router(video_page_router)
 app.include_router(video_router)
 app.add_middleware(
     SessionMiddleware,

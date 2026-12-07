@@ -2,23 +2,38 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
 
 import db
+import linkedin
 from video import jobs, storage
-from video.pricing import PricingError, SpendApprovalError, SpendLimitExceededError
+from video.pricing import PricingError, SpendApprovalError, SpendLimitExceededError, estimate_cost
+from video.prompt_helper import build_video_prompt
 from video.providers.base import VideoValidationError
-from video.providers.fal_provider import FalVideoProvider
+from video.providers.fal_provider import (
+    CAPABILITIES,
+    H3_I2V_MODEL,
+    H3_T2V_MODEL,
+    HAILUO02_I2V_MODEL,
+    FalVideoProvider,
+)
 
+FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
+templates = Jinja2Templates(directory=str(FRONTEND_DIR))
+
+page_router = APIRouter(tags=["video-studio-pages"])
 router = APIRouter(prefix="/api/video", tags=["video"])
 
 
 class CreateVideoJobPayload(BaseModel):
     provider: str = "fal"
+    video_mode: str = "realistic"  # "realistic" | "animated"
     model: str
     generation_mode: str  # "text_to_video" | "image_to_video"
     prompt: str = Field(..., min_length=1, max_length=2000)
@@ -29,9 +44,31 @@ class CreateVideoJobPayload(BaseModel):
     end_image_url: str | None = None
     prompt_enhance: bool = False
     seed: int | None = None
+    visual_style: str = "corporate"
+    voiceover_language: str = "en"  # "none" | "en" | "ar"
+    voice_gender: str = "female"
+    voice_tone: str = "professional"
+    subtitle_language: str = "none"  # "none" | "en" | "ar" | "both"
+    background_music: str = "none"
     cost_approved: bool = False
     max_spend_usd: float | None = None
     idempotency_key: str | None = Field(default=None, max_length=128)
+
+
+class EstimateCostPayload(BaseModel):
+    model: str
+    duration: int
+    resolution: str | None = None
+    scene_count: int = 1
+
+
+class PromptSuggestPayload(BaseModel):
+    brief: str = ""
+    generation_mode: str = "text_to_video"
+    aspect_ratio: str = "16:9"
+    duration: int = 5
+    use_ai: bool = False
+    ai_provider: str = "openai"
 
 
 def _require_company_id(request: Request) -> int | JSONResponse:
@@ -91,12 +128,175 @@ def _serialize_job(job: dict[str, Any], assets: list[dict[str, Any]] | None = No
     }
 
 
+@page_router.get("/video-studio")
+def video_studio_page(request: Request):
+    raw = request.session.get("company_id")
+    if not raw:
+        return RedirectResponse("/login", status_code=303)
+    company = db.get_company(int(raw))
+    if company is None:
+        request.session.clear()
+        return RedirectResponse("/login", status_code=303)
+    connection = db.get_linkedin(company["id"])
+    return templates.TemplateResponse(
+        request,
+        "video_studio.html",
+        {
+            "title": "Video Studio",
+            "company": company,
+            "linkedin": connection,
+            "linkedin_ready": linkedin.configured(),
+            "models": [
+                {
+                    "id": m.model,
+                    "mode": m.mode,
+                    "durations": list(m.supported_durations),
+                    "default_duration": m.default_duration,
+                    "resolutions": list(m.supported_resolutions),
+                    "default_resolution": m.default_resolution,
+                    "aspect_ratios": list(m.supported_aspect_ratios),
+                    "inherits_image_aspect_ratio": m.inherits_image_aspect_ratio,
+                }
+                for m in (
+                    CAPABILITIES[H3_T2V_MODEL],
+                    CAPABILITIES[H3_I2V_MODEL],
+                    CAPABILITIES[HAILUO02_I2V_MODEL],
+                )
+            ],
+        },
+    )
+
+
+@router.get("/capabilities")
+def get_capabilities(request: Request):
+    company_id = _require_company_id(request)
+    if isinstance(company_id, JSONResponse):
+        return company_id
+
+    models_payload = []
+    for cap in (
+        CAPABILITIES[H3_T2V_MODEL],
+        CAPABILITIES[H3_I2V_MODEL],
+        CAPABILITIES[HAILUO02_I2V_MODEL],
+    ):
+        models_payload.append(
+            {
+                "provider": cap.provider,
+                "model": cap.model,
+                "mode": cap.mode,
+                "supported_durations": list(cap.supported_durations),
+                "default_duration": cap.default_duration,
+                "supported_resolutions": list(cap.supported_resolutions),
+                "default_resolution": cap.default_resolution,
+                "supported_aspect_ratios": list(cap.supported_aspect_ratios),
+                "inherits_image_aspect_ratio": cap.inherits_image_aspect_ratio,
+                "supports_end_image": cap.supports_end_image,
+                "supports_cancel": cap.supports_cancel,
+            }
+        )
+    return {
+        "ok": True,
+        "modes": {
+            "realistic": {"available": True, "models": models_payload},
+            "animated": {
+                "available": False,
+                "phase": 8,
+                "message": "Template-based animated video rendering will be enabled in Phase 8.",
+            },
+        },
+    }
+
+
+@router.post("/estimate")
+def estimate_video_cost(request: Request, body: EstimateCostPayload):
+    company_id = _require_company_id(request)
+    if isinstance(company_id, JSONResponse):
+        return company_id
+
+    provider = FalVideoProvider()
+    try:
+        est = provider.estimate_cost(
+            body.model,
+            resolution=body.resolution,
+            duration=body.duration,
+            scene_count=body.scene_count,
+        )
+    except (VideoValidationError, PricingError) as exc:
+        return JSONResponse({"ok": False, "message": str(exc)}, status_code=400)
+    return {"ok": True, "estimate": est.to_dict()}
+
+
+@router.post("/prompt-suggest")
+def suggest_video_prompt(request: Request, body: PromptSuggestPayload):
+    company_id = _require_company_id(request)
+    if isinstance(company_id, JSONResponse):
+        return company_id
+
+    company = db.get_company(company_id)
+    if company is None:
+        return JSONResponse({"ok": False, "message": "Company not found."}, status_code=404)
+    try:
+        result = build_video_prompt(
+            company,
+            brief=body.brief,
+            generation_mode=body.generation_mode,
+            aspect_ratio=body.aspect_ratio,
+            duration=body.duration,
+            use_ai=body.use_ai,
+            ai_provider=body.ai_provider,
+        )
+    except Exception as exc:  # noqa: BLE001
+        return JSONResponse({"ok": False, "message": f"Could not draft prompt: {exc}"}, status_code=400)
+    return {"ok": True, **result}
+
+
+@router.get("/source-images")
+def list_source_images(request: Request):
+    company_id = _require_company_id(request)
+    if isinstance(company_id, JSONResponse):
+        return company_id
+    drafts = jobs.list_source_image_drafts(company_id)
+    items = [
+        {
+            "id": d["id"],
+            "angle": d.get("angle") or "",
+            "caption": (d.get("caption") or "")[:140],
+            "image_format": d.get("image_format") or "square",
+            "image_url": f"/media/{d['id']}",
+            "created_at": d.get("created_at") or "",
+        }
+        for d in drafts
+    ]
+    return {"ok": True, "images": items}
+
+
+@router.get("/jobs")
+def list_jobs(request: Request):
+    company_id = _require_company_id(request)
+    if isinstance(company_id, JSONResponse):
+        return company_id
+    company_jobs = jobs.list_company_jobs(company_id)
+    payload = []
+    for job in company_jobs:
+        assets = jobs.list_job_assets(int(job["id"]), company_id)
+        payload.append(_serialize_job(job, assets))
+    return {"ok": True, "jobs": payload}
+
+
 @router.post("/jobs")
 def create_job(request: Request, body: CreateVideoJobPayload):
     company_id = _require_company_id(request)
     if isinstance(company_id, JSONResponse):
         return company_id
 
+    if body.video_mode == "animated":
+        return JSONResponse(
+            {
+                "ok": False,
+                "message": "Animated video rendering is not enabled yet (scheduled for Phase 8).",
+            },
+            status_code=400,
+        )
     if body.provider != "fal":
         return JSONResponse({"ok": False, "message": "Unsupported video provider."}, status_code=400)
     if body.generation_mode not in ("text_to_video", "image_to_video"):
@@ -151,6 +351,13 @@ def create_job(request: Request, body: CreateVideoJobPayload):
         "duration": duration,
         "resolution": resolution,
         "prompt_enhance": body.prompt_enhance,
+        "video_mode": body.video_mode,
+        "visual_style": body.visual_style,
+        "voiceover_language": body.voiceover_language,
+        "voice_gender": body.voice_gender,
+        "voice_tone": body.voice_tone,
+        "subtitle_language": body.subtitle_language,
+        "background_music": body.background_music,
     }
     if body.generation_mode == "text_to_video":
         settings["aspect_ratio"] = body.aspect_ratio

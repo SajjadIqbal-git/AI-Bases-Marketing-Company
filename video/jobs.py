@@ -143,6 +143,37 @@ def get_job_for_company(job_id: int, company_id: int) -> dict[str, Any] | None:
     return _row_to_job(row)
 
 
+def list_company_jobs(company_id: int, *, limit: int = 25) -> list[dict[str, Any]]:
+    with db.session() as conn:
+        rows = conn.execute(
+            """
+            SELECT * FROM video_jobs
+            WHERE company_id = ?
+            ORDER BY id DESC
+            LIMIT ?
+            """,
+            (company_id, max(1, min(100, int(limit)))),
+        ).fetchall()
+    return [job for r in rows if (job := _row_to_job(r)) is not None]
+
+
+def list_source_image_drafts(company_id: int, *, limit: int = 12) -> list[dict[str, Any]]:
+    with db.session() as conn:
+        rows = conn.execute(
+            """
+            SELECT id, angle, caption, alt_text, image_format, visual_style, image_status, created_at
+            FROM drafts
+            WHERE company_id = ?
+              AND COALESCE(image_status, '') != 'DELETED'
+              AND (image_key IS NOT NULL OR image_path IS NOT NULL)
+            ORDER BY id DESC
+            LIMIT ?
+            """,
+            (company_id, max(1, min(50, int(limit)))),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
 def claim_next_job(worker_id: str) -> dict[str, Any] | None:
     """
     Atomically claim the oldest eligible QUEUED job (or unowned CANCEL_REQUESTED job
