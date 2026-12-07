@@ -52,6 +52,7 @@
       <div class="actions">
         <button type="button" id="draftPromptBtn" class="ghost">Build Saudi-localized prompt</button>
         <button type="button" id="aiPromptBtn" class="ghost">Draft prompt with AI</button>
+        <button type="button" id="validateCulturalBtn" class="ghost">Validate Saudi &amp; Brand Rules</button>
       </div>
 
       <label>Video prompt
@@ -476,6 +477,30 @@ document.getElementById("resolutionSelect").addEventListener("change", refreshEs
 document.getElementById("costApproveCheck").addEventListener("change", syncSubmitEnabled);
 document.getElementById("draftPromptBtn").addEventListener("click", () => suggestPrompt(false));
 document.getElementById("aiPromptBtn").addEventListener("click", () => suggestPrompt(true));
+document.getElementById("validateCulturalBtn").addEventListener("click", async () => {
+  hideBanner();
+  const resp = await fetch("/api/video/validate-cultural", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      scene_prompt: document.getElementById("promptInput").value,
+      script_en: document.getElementById("briefInput").value,
+    }),
+  });
+  const data = await resp.json();
+  if (!data.ok) {
+    showBanner(data.message || "Cultural validation failed.", false);
+    return;
+  }
+  const issues = [...(data.scene_report?.issues || []), ...(data.script_report?.issues || [])];
+  if (data.passed && !issues.length) {
+    showBanner("Saudi cultural & brand validation passed with no issues.", true);
+  } else {
+    const summary = issues.map(i => `[${i.severity}] ${i.explanation}`).join(" | ");
+    showBanner(summary || "Review cultural validation notes.", data.passed && !data.requires_human_approval);
+  }
+});
 
 populateModels();
 syncModeUI();

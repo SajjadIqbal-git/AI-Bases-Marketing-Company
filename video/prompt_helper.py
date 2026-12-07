@@ -8,6 +8,7 @@ import generate
 from guidelines.brand_guidelines import resolve_brand_guidelines
 from guidelines.saudi_cultural import SAUDI_CULTURAL_GUIDELINES
 from guidelines.visual_styles import classify_topic
+from video.cultural import validate_video_scene
 
 
 def build_video_prompt(
@@ -93,10 +94,14 @@ def build_video_prompt(
     )
     applied_rules.append("no_embedded_text_or_logos")
 
+    final_prompt = " ".join(parts)[:1950]
+    report = validate_video_scene(company, scene_prompt=final_prompt)
+
     return {
-        "prompt": " ".join(parts)[:1950],
+        "prompt": final_prompt,
         "brand_slug": brand.slug,
         "topic": topic,
         "saudi_context_applied": brand.require_saudi_context,
         "applied_rules": applied_rules,
+        "cultural_validation": report.to_dict(),
     }

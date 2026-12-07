@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 import db
 import linkedin
 from video import jobs, storage
+from video.cultural import validate_video_content, validate_video_scene
 from video.pricing import PricingError, SpendApprovalError, SpendLimitExceededError, estimate_cost
 from video.prompt_helper import build_video_prompt
 from video.providers.base import VideoValidationError
@@ -100,6 +101,14 @@ class SubtitlesGeneratePayload(BaseModel):
     position: str = "bottom"
     background_opacity: float = 0.6
     use_whisper: bool = True
+
+
+class CulturalValidatePayload(BaseModel):
+    scene_prompt: str = ""
+    script_en: str = ""
+    script_ar: str = ""
+    dialect: str = "msa"
+    apply_corrections: bool = False
 
 
 def _require_company_id(request: Request) -> int | JSONResponse:
@@ -330,6 +339,18 @@ def create_job(request: Request, body: CreateVideoJobPayload):
         )
     if body.provider != "fal":
         return JSONResponse({"ok": False, "message": "Unsupported video provider."}, status_code=400)
+
+    company = db.get_company(company_id)
+    scene_report = validate_video_scene(company, scene_prompt=body.prompt)
+    if not scene_report.passed:
+        return JSONResponse(
+            {
+                "ok": False,
+                "message": "Video prompt failed Saudi cultural validation. Review issues and revalidate before generating.",
+                "cultural_validation": scene_report.to_dict(),
+            },
+            status_code=400,
+        )
     if body.generation_mode not in ("text_to_video", "image_to_video"):
         return JSONResponse(
             {"ok": False, "message": "generation_mode must be text_to_video or image_to_video."},
@@ -698,3 +719,56 @@ def generate_job_subtitles(request: Request, job_id: int, body: SubtitlesGenerat
         )
 
     return {"ok": True, **res}
+
+
+@router.post("/validate-cultural")
+def validate_cultural_precheck(request: Request, body: CulturalValidatePayload):
+    company_id = _require_company_id(request)
+    if isinstance(company_id, JSONResponse):
+        return company_id
+
+    company = db.get_company(company_id)
+    if company is None:
+        return JSONResponse({"ok": False, "message": "Company not found."}, status_code=404)
+    result = validate_video_content(
+        company,
+        scene_prompt=body.scene_prompt,
+        script_en=body.script_en,
+        script_ar=body.script_ar,
+        dialect=body.dialect,
+    )
+    return {"ok": True, **result}
+
+
+@router.post("/jobs/{job_id}/validate-cultural")
+def validate_job_cultural(request: Request, job_id: int, body: CulturalValidatePayload):
+    company_id = _require_company_id(request)
+    if isinstance(company_id, JSONResponse):
+        return company_id
+
+    job = jobs.get_job_for_company(job_id, company_id)
+    if job is None:
+        return JSONResponse({"ok": False, "message": "Video job not found."}, status_code=404)
+
+    company = db.get_company(company_id)
+    prompt_to_check = body.scene_prompt.strip() or job["prompt"]
+    result = validate_video_content(
+        company,
+        scene_prompt=prompt_to_check,
+        script_en=body.script_en,
+        script_ar=body.script_ar,
+        dialect=body.dialect,
+    )
+
+    # Never mutate approved/stored job prompt unless explicitly authorized and passed.
+    applied = False
+    if body.apply_corrections and body.scene_prompt.strip() and result["scene_report"]["passed"]:
+        if job["status"] == jobs.STATUS_QUEUED:
+            with db.session() as conn:
+                conn.execute(
+                    "UPDATE video_jobs SET prompt = ?, updated_at = ? WHERE id = ? AND company_id = ?",
+                    (prompt_to_check[:2000], jobs._now_iso(), job_id, company_id),
+                )
+            applied = True
+
+    return {"ok": True, "applied_to_queued_job": applied, **result}
