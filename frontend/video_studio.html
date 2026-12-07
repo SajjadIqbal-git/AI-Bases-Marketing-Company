@@ -13,10 +13,10 @@
         <legend>Generation mode</legend>
         <div class="choices">
           <label class="choice"><input type="radio" name="video_mode" value="realistic" checked> Realistic AI Video</label>
-          <label class="choice"><input type="radio" name="video_mode" value="animated"> Animated Video (Phase 8)</label>
+          <label class="choice"><input type="radio" name="video_mode" value="animated"> Animated Video (Coming soon — Phase 8)</label>
         </div>
         <p id="animatedNotice" class="hint" hidden>
-          Template-based animated video rendering (FFmpeg/Blender) will be enabled in Phase 8. Switch to Realistic AI Video to submit jobs now.
+          <strong>Coming soon (Phase 8):</strong> Template-based animated video rendering (FFmpeg/Blender) is not operational yet. Switch to Realistic AI Video to submit jobs.
         </p>
       </fieldset>
 
@@ -68,12 +68,12 @@
               <option value="editorial">Editorial Showcase</option>
             </select>
           </label>
-          <label>Background music
+          <label>Background music (Phase 7 FFmpeg mixing)
             <select id="musicSelect" name="background_music">
               <option value="none">None</option>
-              <option value="corporate">Subtle Corporate</option>
-              <option value="ambient">Minimal Ambient</option>
-              <option value="oud_modern">Modern Oud Instrumental</option>
+              <option value="corporate">Subtle Corporate (Phase 7)</option>
+              <option value="ambient">Minimal Ambient (Phase 7)</option>
+              <option value="oud_modern">Modern Oud Instrumental (Phase 7)</option>
             </select>
           </label>
         </div>
@@ -110,7 +110,7 @@
             </select>
           </label>
         </div>
-        <p class="hint">Voiceover synthesis, subtitle burn-in, and music mixing will execute in Phases 5 and 7; preferences are saved with your job.</p>
+        <p class="hint">Voiceover WAV and SRT/ASS subtitles can be generated per job via the Phase 5 APIs; FFmpeg video+audio+subtitle muxing and background music mixing arrive in Phase 7.</p>
       </fieldset>
 
       <div id="estimateBox" class="estimate-box">
@@ -390,13 +390,30 @@ async function loadJobs() {
     renderActiveJob(jobs[0]);
   }
 
-  if (hasActive && !pollTimer) {
+  if (hasActive && !pollTimer && !document.hidden) {
     pollTimer = setInterval(loadJobs, 3000);
   } else if (!hasActive && pollTimer) {
     clearInterval(pollTimer);
     pollTimer = null;
   }
 }
+
+function stopPolling() {
+  if (pollTimer) {
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+}
+
+window.addEventListener("beforeunload", stopPolling);
+window.addEventListener("pagehide", stopPolling);
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    stopPolling();
+  } else {
+    loadJobs();
+  }
+});
 
 async function cancelJob(jobId) {
   const resp = await fetch(`/api/video/jobs/${jobId}/cancel`, {

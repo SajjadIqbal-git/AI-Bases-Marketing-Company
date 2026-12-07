@@ -23,6 +23,14 @@ from video.providers.fal_provider import (
     HAILUO02_I2V_MODEL,
     FalVideoProvider,
 )
+from video.subtitles import SubtitleError, SubtitleStyle, build_subtitles, translate_script
+from video.voiceover import (
+    VoiceoverError,
+    adapt_arabic_script_for_saudi,
+    get_voiceover_provider,
+    list_voices,
+    resolve_voice,
+)
 
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
 templates = Jinja2Templates(directory=str(FRONTEND_DIR))
@@ -69,6 +77,29 @@ class PromptSuggestPayload(BaseModel):
     duration: int = 5
     use_ai: bool = False
     ai_provider: str = "openai"
+
+
+class VoiceoverGeneratePayload(BaseModel):
+    script: str = Field(..., min_length=1, max_length=3000)
+    language: str = "en"  # "en" | "ar"
+    gender: str = "female"
+    tone: str = "professional"
+    voice_id: str | None = None
+    arabic_dialect: str = "msa"  # "msa" | "saudi"
+    provider: str | None = None
+
+
+class SubtitlesGeneratePayload(BaseModel):
+    subtitle_language: str = "en"  # "none" | "en" | "ar" | "both"
+    script_en: str = ""
+    script_ar: str = ""
+    auto_translate: bool = False
+    translation_provider: str = "openai"
+    font_name: str = "Tahoma"
+    font_size: int = 20
+    position: str = "bottom"
+    background_opacity: float = 0.6
+    use_whisper: bool = True
 
 
 def _require_company_id(request: Request) -> int | JSONResponse:
@@ -474,3 +505,196 @@ def get_job_media(request: Request, job_id: int, download: int = 0):
     if download:
         headers["Content-Disposition"] = f'attachment; filename="postroom-video-{job_id}.mp4"'
     return FileResponse(path, media_type=asset["content_type"], headers=headers)
+
+
+@router.get("/voices")
+def list_available_voices(request: Request, language: str = "all"):
+    company_id = _require_company_id(request)
+    if isinstance(company_id, JSONResponse):
+        return company_id
+    return {
+        "ok": True,
+        "voices": [v.to_dict() for v in list_voices(language)],
+        "subtitle_positions": ["bottom", "top", "center"],
+        "subtitle_languages": ["none", "en", "ar", "both"],
+    }
+
+
+@router.post("/jobs/{job_id}/voiceover")
+def generate_job_voiceover(request: Request, job_id: int, body: VoiceoverGeneratePayload):
+    company_id = _require_company_id(request)
+    if isinstance(company_id, JSONResponse):
+        return company_id
+
+    job = jobs.get_job_for_company(job_id, company_id)
+    if job is None:
+        return JSONResponse({"ok": False, "message": "Video job not found."}, status_code=404)
+
+    try:
+        voice = resolve_voice(
+            language=body.language,
+            gender=body.gender,
+            tone=body.tone,
+            voice_id=body.voice_id,
+        )
+        script_text = body.script.strip()
+        dialect_meta = None
+        if voice.language == "ar":
+            dialect_meta = adapt_arabic_script_for_saudi(script_text, dialect=body.arabic_dialect)
+            script_text = dialect_meta["text"]
+
+        vstorage = storage.get_video_storage()
+        storage_key, dest_path = vstorage.asset_path(job_id, "voiceover.wav")
+        tts = get_voiceover_provider(body.provider)
+        duration_sec, sample_rate = tts.synthesize(script_text, voice, dest_path)
+        size_bytes = dest_path.stat().st_size
+        import hashlib
+
+        sha256 = hashlib.sha256(dest_path.read_bytes()).hexdigest()
+        asset = jobs.create_video_asset(
+            job_id=job_id,
+            company_id=company_id,
+            asset_type="voiceover",
+            storage_key=storage_key,
+            content_type="audio/wav",
+            size_bytes=size_bytes,
+            sha256=sha256,
+        )
+    except VoiceoverError as exc:
+        return JSONResponse({"ok": False, "message": str(exc)}, status_code=400)
+
+    return {
+        "ok": True,
+        "voice": voice.to_dict(),
+        "dialect_note": dialect_meta,
+        "duration_seconds": duration_sec,
+        "sample_rate": sample_rate,
+        "audio_url": f"/api/video/jobs/{job_id}/audio",
+        "asset_id": asset["id"],
+    }
+
+
+@router.get("/jobs/{job_id}/audio")
+def get_job_audio(request: Request, job_id: int):
+    company_id = _require_company_id(request)
+    if isinstance(company_id, JSONResponse):
+        return company_id
+
+    job = jobs.get_job_for_company(job_id, company_id)
+    if job is None:
+        return JSONResponse({"ok": False, "message": "Video job not found."}, status_code=404)
+    assets = [
+        a
+        for a in jobs.list_job_assets(job_id, company_id)
+        if a["asset_type"] == "voiceover" and a["status"] == storage.ASSET_READY
+    ]
+    if not assets:
+        return JSONResponse({"ok": False, "message": "Voiceover audio not found."}, status_code=404)
+    path = storage.get_video_storage().resolve_existing(assets[0]["storage_key"])
+    if path is None:
+        return JSONResponse({"ok": False, "message": "Voiceover audio file is missing."}, status_code=404)
+    return FileResponse(path, media_type="audio/wav")
+
+
+@router.post("/jobs/{job_id}/subtitles")
+def generate_job_subtitles(request: Request, job_id: int, body: SubtitlesGeneratePayload):
+    company_id = _require_company_id(request)
+    if isinstance(company_id, JSONResponse):
+        return company_id
+
+    job = jobs.get_job_for_company(job_id, company_id)
+    if job is None:
+        return JSONResponse({"ok": False, "message": "Video job not found."}, status_code=404)
+
+    settings = job.get("settings") or {}
+    audio_assets = [
+        a
+        for a in jobs.list_job_assets(job_id, company_id)
+        if a["asset_type"] == "voiceover" and a["status"] == storage.ASSET_READY
+    ]
+    audio_path = (
+        storage.get_video_storage().resolve_existing(audio_assets[0]["storage_key"])
+        if audio_assets
+        else None
+    )
+    audio_lang = str(settings.get("voiceover_language") or "none")
+    target_dur = float(settings.get("duration") or 5.0)
+    if audio_path is not None:
+        try:
+            import wave
+
+            with wave.open(str(audio_path), "rb") as wf:
+                if wf.getframerate() > 0:
+                    target_dur = round(wf.getnframes() / float(wf.getframerate()), 3)
+        except Exception:  # noqa: BLE001
+            pass
+
+    script_en = body.script_en.strip()
+    script_ar = body.script_ar.strip()
+    try:
+        if body.auto_translate:
+            if body.subtitle_language in ("ar", "both") and not script_ar and script_en:
+                script_ar = translate_script(
+                    script_en,
+                    source_lang="en",
+                    target_lang="ar",
+                    provider=body.translation_provider,
+                )
+            elif body.subtitle_language in ("en", "both") and not script_en and script_ar:
+                script_en = translate_script(
+                    script_ar,
+                    source_lang="ar",
+                    target_lang="en",
+                    provider=body.translation_provider,
+                )
+
+        style = SubtitleStyle(
+            font_name=body.font_name,
+            font_size=max(12, min(48, int(body.font_size))),
+            position=body.position if body.position in ("bottom", "top", "center") else "bottom",
+            background_opacity=max(0.0, min(1.0, float(body.background_opacity))),
+        )
+        res = build_subtitles(
+            subtitle_language=body.subtitle_language,
+            script_en=script_en,
+            script_ar=script_ar,
+            audio_path=audio_path,
+            audio_language=audio_lang,
+            duration_seconds=target_dur,
+            style=style,
+            use_whisper=body.use_whisper,
+        )
+    except (SubtitleError, Exception) as exc:  # noqa: BLE001
+        return JSONResponse({"ok": False, "message": str(exc)}, status_code=400)
+
+    vstorage = storage.get_video_storage()
+    if res["srt"]:
+        srt_key, _ = vstorage.asset_path(job_id, "subtitles.srt")
+        srt_path = vstorage.put_bytes(srt_key, res["srt"].encode("utf-8"))
+        import hashlib
+
+        jobs.create_video_asset(
+            job_id=job_id,
+            company_id=company_id,
+            asset_type="subtitles_srt",
+            storage_key=srt_key,
+            content_type="application/x-subrip",
+            size_bytes=srt_path.stat().st_size,
+            sha256=hashlib.sha256(res["srt"].encode("utf-8")).hexdigest(),
+        )
+    if res["ass"]:
+        ass_key, _ = vstorage.asset_path(job_id, "subtitles.ass")
+        ass_path = vstorage.put_bytes(ass_key, res["ass"].encode("utf-8"))
+        import hashlib
+
+        jobs.create_video_asset(
+            job_id=job_id,
+            company_id=company_id,
+            asset_type="subtitles_ass",
+            storage_key=ass_key,
+            content_type="text/plain",
+            size_bytes=ass_path.stat().st_size,
+            sha256=hashlib.sha256(res["ass"].encode("utf-8")).hexdigest(),
+        )
+
+    return {"ok": True, **res}

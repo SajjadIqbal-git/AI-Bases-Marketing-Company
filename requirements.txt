@@ -10,3 +10,5 @@ python-multipart
 itsdangerous
 pillow
 fal-client
+piper-tts
+faster-whisper
