@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -60,6 +61,62 @@ CREATE TABLE IF NOT EXISTS drafts (
 );
 
 CREATE INDEX IF NOT EXISTS idx_drafts_company ON drafts(company_id, id DESC);
+
+CREATE TABLE IF NOT EXISTS video_jobs (
+    id INTEGER PRIMARY KEY,
+    company_id INTEGER NOT NULL,
+    idempotency_key TEXT,
+    provider TEXT NOT NULL,
+    model TEXT NOT NULL,
+    generation_mode TEXT NOT NULL,
+    prompt TEXT NOT NULL,
+    settings_json TEXT NOT NULL,
+    estimated_cost_usd REAL NOT NULL,
+    actual_cost_usd REAL,
+    cost_approved INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL,
+    worker_id TEXT,
+    claimed_at TEXT,
+    provider_request_id TEXT,
+    uploaded_urls_json TEXT,
+    attempt_count INTEGER NOT NULL DEFAULT 0,
+    max_attempts INTEGER NOT NULL DEFAULT 3,
+    next_retry_at TEXT,
+    error_code TEXT,
+    error_message TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    expires_at TEXT,
+    completed_at TEXT,
+    FOREIGN KEY (company_id) REFERENCES companies(id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_video_jobs_company ON video_jobs(company_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_video_jobs_status ON video_jobs(status, next_retry_at, id ASC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_video_jobs_idempotency
+    ON video_jobs(company_id, idempotency_key)
+    WHERE idempotency_key IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS video_assets (
+    id INTEGER PRIMARY KEY,
+    job_id INTEGER NOT NULL,
+    company_id INTEGER NOT NULL,
+    asset_type TEXT NOT NULL,
+    storage_key TEXT NOT NULL,
+    content_type TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL DEFAULT 0,
+    sha256 TEXT,
+    status TEXT NOT NULL,
+    expires_at TEXT,
+    delete_attempts INTEGER NOT NULL DEFAULT 0,
+    deleted_at TEXT,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (job_id) REFERENCES video_jobs(id),
+    FOREIGN KEY (company_id) REFERENCES companies(id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_video_assets_job ON video_assets(job_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_video_assets_status_exp ON video_assets(status, expires_at);
 """
 
 def _now() -> str:
@@ -68,9 +125,13 @@ def _now() -> str:
 
 def connect() -> sqlite3.Connection:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, timeout=30.0)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout = 30000")
     conn.execute("PRAGMA foreign_keys = ON")
+    journal_mode = os.getenv("SQLITE_JOURNAL_MODE", "WAL").strip().upper()
+    if journal_mode in ("WAL", "DELETE", "TRUNCATE", "PERSIST") and str(DB_PATH) != ":memory:":
+        conn.execute(f"PRAGMA journal_mode = {journal_mode}")
     key = str(DB_PATH.resolve())
     if key not in _ready:
         conn.executescript(SCHEMA)

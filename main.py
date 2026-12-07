@@ -22,6 +22,8 @@ import linkedin
 import temp_storage
 from guidelines.brand_guidelines import resolve_brand_guidelines
 from guidelines.visual_styles import LINKEDIN_FORMATS, VISUAL_STYLES
+from video.router import router as video_router
+from video.storage import video_cleanup_loop
 
 load_dotenv()
 
@@ -30,25 +32,29 @@ FRONTEND = ROOT / "frontend"
 templates = Jinja2Templates(directory=str(FRONTEND))
 logger = logging.getLogger("postroom")
 _cleanup_task: asyncio.Task[None] | None = None
+_video_cleanup_task: asyncio.Task[None] | None = None
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    global _cleanup_task
+    global _cleanup_task, _video_cleanup_task
     db.init_db()
     stop_event = asyncio.Event()
     _cleanup_task = asyncio.create_task(temp_storage.cleanup_loop(stop_event))
+    _video_cleanup_task = asyncio.create_task(video_cleanup_loop(stop_event))
     try:
         yield
     finally:
         stop_event.set()
-        if _cleanup_task is not None:
-            _cleanup_task.cancel()
-            try:
-                await _cleanup_task
-            except asyncio.CancelledError:
-                pass
+        for task in (_cleanup_task, _video_cleanup_task):
+            if task is not None:
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
         _cleanup_task = None
+        _video_cleanup_task = None
 
 
 def _env_bool(name: str, default: bool = False) -> bool:
@@ -66,6 +72,7 @@ def _allowed_origins() -> list[str]:
 
 
 app = FastAPI(title="Postroom", lifespan=lifespan)
+app.include_router(video_router)
 app.add_middleware(
     SessionMiddleware,
     secret_key=os.getenv("SESSION_SECRET", "").strip() or secrets.token_urlsafe(32),
