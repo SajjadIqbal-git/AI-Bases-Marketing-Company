@@ -19,7 +19,7 @@ from video.social.base import (
     SocialPublishingError,
 )
 from video.social.compatibility import validate_video_for_platform
-from video.social.crypto import decrypt_token, encrypt_token
+from video.social.crypto import decrypt_token, encrypt_token, needs_reencryption
 from video.social.publishers import get_publisher
 
 logger = logging.getLogger("postroom.video.social.service")
@@ -99,7 +99,7 @@ def _get_platform_credentials(company_id: int, platform: str) -> tuple[str, str]
     with db.session() as conn:
         row = conn.execute(
             """
-            SELECT account_id, access_token_enc FROM social_connections
+            SELECT id, account_id, access_token_enc FROM social_connections
             WHERE company_id = ? AND platform = ?
             ORDER BY id DESC LIMIT 1
             """,
@@ -107,7 +107,15 @@ def _get_platform_credentials(company_id: int, platform: str) -> tuple[str, str]
         ).fetchone()
     if row is None:
         return None
-    return str(row["account_id"]), decrypt_token(str(row["access_token_enc"]))
+    enc = str(row["access_token_enc"])
+    plaintext = decrypt_token(enc)
+    if needs_reencryption(enc):
+        with db.session() as conn:
+            conn.execute(
+                "UPDATE social_connections SET access_token_enc = ?, updated_at = ? WHERE id = ?",
+                (encrypt_token(plaintext), _now_iso(), int(row["id"])),
+            )
+    return str(row["account_id"]), plaintext
 
 
 def list_company_platforms(company_id: int) -> list[dict[str, Any]]:

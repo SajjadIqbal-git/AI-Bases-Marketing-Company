@@ -72,7 +72,7 @@ class TestPhase9SocialPublishing(unittest.TestCase):
 
     def test_token_encryption_and_tamper_detection(self) -> None:
         enc = encrypt_token("super-secret-oauth-token")
-        self.assertTrue(enc.startswith("v1:"))
+        self.assertTrue(enc.startswith("v2:"))
         self.assertNotIn("super-secret-oauth-token", enc)
         self.assertEqual(decrypt_token(enc), "super-secret-oauth-token")
         with self.assertRaises(ValueError):

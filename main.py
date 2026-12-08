@@ -282,7 +282,16 @@ def health():
         logger.warning("Health check DB error: %s", exc)
     storage = temp_storage.get_storage()
     cleanup_running = bool(_cleanup_task and not _cleanup_task.done())
-    ok = db_ok and cleanup_running
+    video_cleanup_running = bool(_video_cleanup_task and not _video_cleanup_task.done())
+    from video.composer import ComposerMissingDependencyError, check_ffmpeg_available
+    from video.storage import video_retention_hours
+
+    try:
+        check_ffmpeg_available()
+        ffmpeg_ok = True
+    except ComposerMissingDependencyError:
+        ffmpeg_ok = False
+    ok = db_ok and cleanup_running and video_cleanup_running
     return JSONResponse(
         {
             "status": "ok" if ok else "degraded",
@@ -290,6 +299,9 @@ def health():
             "temp_storage_backend": storage.backend_name,
             "image_retention_hours": temp_storage.retention_hours(),
             "cleanup_task_running": cleanup_running,
+            "video_cleanup_task_running": video_cleanup_running,
+            "video_retention_hours": video_retention_hours(),
+            "ffmpeg_available": ffmpeg_ok,
         },
         status_code=200 if ok else 503,
     )

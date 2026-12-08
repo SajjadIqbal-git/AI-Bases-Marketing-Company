@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import ipaddress
+import os
+import urllib.parse
 from pathlib import Path
 from typing import Any
 
@@ -169,7 +172,43 @@ class SocialPublishPayload(BaseModel):
     confirmed: bool = False
 
 
+def _validate_public_https_url(url: str | None) -> str | None:
+    """Reject non-HTTPS or private/loopback/link-local URLs to prevent SSRF."""
+    if not url:
+        return None
+    clean = url.strip()
+    parsed = urllib.parse.urlparse(clean)
+    if parsed.scheme != "https" or not parsed.hostname:
+        raise ValueError("public_video_url must be a valid https:// URL.")
+    host = parsed.hostname.lower()
+    if host in ("localhost", "ip6-localhost") or host.endswith(".local"):
+        raise ValueError("public_video_url cannot target localhost or internal hosts.")
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+            raise ValueError("public_video_url cannot target private or loopback IP addresses.")
+    except ValueError as exc:
+        if "cannot target" in str(exc):
+            raise
+    return clean
+
+
 def _require_company_id(request: Request) -> int | JSONResponse:
+    if request.method in ("POST", "PUT", "DELETE", "PATCH"):
+        origin = request.headers.get("origin", "").strip().rstrip("/")
+        if origin:
+            allowed = {
+                str(request.base_url).rstrip("/"),
+                *(o.strip().rstrip("/") for o in os.getenv("ALLOWED_ORIGINS", "").split(",") if o.strip()),
+            }
+            prod_url = os.getenv("PRODUCTION_URL", "").strip().rstrip("/")
+            if prod_url:
+                allowed.add(prod_url)
+            if origin not in allowed and not origin.startswith(("http://localhost", "http://127.0.0.1")):
+                return JSONResponse(
+                    {"ok": False, "message": "Cross-origin request rejected."},
+                    status_code=403,
+                )
     raw = request.session.get("company_id")
     if not raw:
         return JSONResponse(
@@ -1049,14 +1088,15 @@ def publish_compatibility_check(request: Request, job_id: int, body: SocialPubli
     if isinstance(company_id, JSONResponse):
         return company_id
     try:
+        clean_public_url = _validate_public_https_url(body.public_video_url)
         res = check_publish_compatibility(
             company_id=company_id,
             job_id=job_id,
             platforms=body.platforms,
-            public_video_url=body.public_video_url,
+            public_video_url=clean_public_url,
         )
-    except SocialPublishingError as exc:
-        code = 404 if exc.code == "not_found" else 400
+    except (SocialPublishingError, ValueError) as exc:
+        code = 404 if getattr(exc, "code", "") == "not_found" else 400
         return JSONResponse({"ok": False, "message": str(exc)}, status_code=code)
     return {"ok": True, **res}
 
@@ -1072,17 +1112,18 @@ def publish_video_job(request: Request, job_id: int, body: SocialPublishPayload)
             status_code=400,
         )
     try:
+        clean_public_url = _validate_public_https_url(body.public_video_url)
         results = publish_video_to_platforms(
             company_id=company_id,
             job_id=job_id,
             platforms=body.platforms,
             caption=body.caption,
             title=body.title,
-            public_video_url=body.public_video_url,
+            public_video_url=clean_public_url,
             idempotency_key=body.idempotency_key,
         )
-    except SocialPublishingError as exc:
-        code = 404 if exc.code == "not_found" else 400
+    except (SocialPublishingError, ValueError) as exc:
+        code = 404 if getattr(exc, "code", "") == "not_found" else 400
         return JSONResponse({"ok": False, "message": str(exc)}, status_code=code)
     return {"ok": True, "results": results}
 

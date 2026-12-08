@@ -12,3 +12,4 @@ pillow
 fal-client
 piper-tts
 faster-whisper
+cryptography
