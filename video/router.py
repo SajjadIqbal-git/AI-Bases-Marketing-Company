@@ -13,6 +13,13 @@ from pydantic import BaseModel, Field
 import db
 import linkedin
 from video import jobs, storage
+from video.animated.planner import (
+    ANIMATION_STYLES,
+    SUPPORTED_ANIMATED_ASPECTS,
+    SUPPORTED_ANIMATED_DURATIONS,
+    VISUAL_THEMES,
+    plan_animated_scenes,
+)
 from video.composer import (
     ComposerError,
     ComposerMissingDependencyError,
@@ -62,6 +69,8 @@ class CreateVideoJobPayload(BaseModel):
     prompt_enhance: bool = False
     seed: int | None = None
     visual_style: str = "corporate"
+    animation_style: str = "brand_intro"
+    visual_theme: str = "executive_navy"
     voiceover_language: str = "en"  # "none" | "en" | "ar"
     voice_gender: str = "female"
     voice_tone: str = "professional"
@@ -257,9 +266,16 @@ def get_capabilities(request: Request):
         "modes": {
             "realistic": {"available": True, "models": models_payload},
             "animated": {
-                "available": False,
-                "phase": 8,
-                "message": "Template-based animated video rendering will be enabled in Phase 8.",
+                "available": True,
+                "model": "animated/motion-graphics-v1",
+                "supported_durations": list(SUPPORTED_ANIMATED_DURATIONS),
+                "supported_aspect_ratios": list(SUPPORTED_ANIMATED_ASPECTS),
+                "animation_styles": [
+                    {"key": k, "label": v} for k, v in ANIMATION_STYLES.items()
+                ],
+                "visual_themes": [
+                    {"key": k, "label": v} for k, v in VISUAL_THEMES.items()
+                ],
             },
         },
     }
@@ -348,13 +364,58 @@ def create_job(request: Request, body: CreateVideoJobPayload):
         return company_id
 
     if body.video_mode == "animated":
+        company = db.get_company(company_id)
+        dur = body.duration if body.duration is not None else 5
+        try:
+            plan = plan_animated_scenes(
+                company,
+                prompt=body.prompt,
+                animation_style=body.animation_style,
+                visual_theme=body.visual_theme,
+                duration=dur,
+                aspect_ratio=body.aspect_ratio,
+            )
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "message": str(exc)}, status_code=400)
+
+        anim_settings: dict[str, Any] = {
+            "duration": dur,
+            "resolution": "720P",
+            "aspect_ratio": body.aspect_ratio,
+            "video_mode": "animated",
+            "animation_style": body.animation_style,
+            "visual_theme": body.visual_theme,
+            "voiceover_language": body.voiceover_language,
+            "voice_gender": body.voice_gender,
+            "voice_tone": body.voice_tone,
+            "subtitle_language": body.subtitle_language,
+            "background_music": body.background_music,
+            "scene_count": len(plan.scenes),
+        }
+        job, estimate, created = jobs.create_video_job(
+            company_id=company_id,
+            provider="local_animated",
+            model="animated/motion-graphics-v1",
+            generation_mode="animated",
+            prompt=body.prompt,
+            settings=anim_settings,
+            duration_seconds=dur,
+            resolution="720P",
+            cost_approved=True,
+            max_spend_usd=0.0,
+            idempotency_key=body.idempotency_key,
+        )
         return JSONResponse(
             {
-                "ok": False,
-                "message": "Animated video rendering is not enabled yet (scheduled for Phase 8).",
+                "ok": True,
+                "created": created,
+                "job": _serialize_job(job),
+                "cost_estimate": estimate.to_dict(),
+                "scene_plan": plan.to_dict(),
             },
-            status_code=400,
+            status_code=201 if created else 200,
         )
+
     if body.provider != "fal":
         return JSONResponse({"ok": False, "message": "Unsupported video provider."}, status_code=400)
 

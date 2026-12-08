@@ -13,11 +13,40 @@
         <legend>Generation mode</legend>
         <div class="choices">
           <label class="choice"><input type="radio" name="video_mode" value="realistic" checked> Realistic AI Video</label>
-          <label class="choice"><input type="radio" name="video_mode" value="animated"> Animated Video (Coming soon — Phase 8)</label>
+          <label class="choice"><input type="radio" name="video_mode" value="animated"> Animated Video (Motion Graphics)</label>
         </div>
-        <p id="animatedNotice" class="hint" hidden>
-          <strong>Coming soon (Phase 8):</strong> Template-based animated video rendering (FFmpeg/Blender) is not operational yet. Switch to Realistic AI Video to submit jobs.
-        </p>
+        <div id="animatedControls" class="video-grid" hidden>
+          <label>Animation style
+            <select id="animStyleSelect" name="animation_style">
+              <option value="brand_intro">Logo &amp; Brand Introduction</option>
+              <option value="promo">Product &amp; Service Promo</option>
+              <option value="explainer">Explainer Multi-Scene</option>
+              <option value="typography">Business Kinetic Typography</option>
+            </select>
+          </label>
+          <label>Visual theme
+            <select id="animThemeSelect" name="visual_theme">
+              <option value="executive_navy">Executive Navy</option>
+              <option value="saudi_sand">Saudi Warm Sand</option>
+              <option value="clean_light">Clean Corporate Light</option>
+              <option value="dark_slate">Dark Executive Slate</option>
+            </select>
+          </label>
+          <label>Animated duration
+            <select id="animDurationSelect">
+              <option value="5">5 seconds</option>
+              <option value="10">10 seconds</option>
+              <option value="15">15 seconds</option>
+            </select>
+          </label>
+          <label>Animated aspect ratio
+            <select id="animAspectSelect">
+              <option value="16:9">16:9</option>
+              <option value="9:16">9:16</option>
+              <option value="1:1">1:1</option>
+            </select>
+          </label>
+        </div>
       </fieldset>
 
       <div id="realisticControls" class="stack">
@@ -224,12 +253,12 @@ function syncModelOptions() {
 
 function syncModeUI() {
   const isAnim = currentMode() === "animated";
-  document.getElementById("animatedNotice").hidden = !isAnim;
+  document.getElementById("animatedControls").hidden = !isAnim;
   document.getElementById("realisticControls").hidden = isAnim;
   if (isAnim) {
-    document.getElementById("estimateCost").textContent = "$0.0000 (local Phase 8 template)";
-    document.getElementById("estimateMeta").textContent = "Animated rendering is not yet active (scheduled for Phase 8).";
-    document.getElementById("submitVideoBtn").disabled = true;
+    document.getElementById("estimateCost").textContent = "$0.0000 (local Pillow + FFmpeg)";
+    document.getElementById("estimateMeta").textContent = "Local animated motion-graphics rendering; $0.00 external API cost.";
+    syncSubmitEnabled();
   } else {
     refreshEstimate();
     syncSubmitEnabled();
@@ -238,8 +267,8 @@ function syncModeUI() {
 
 function syncSubmitEnabled() {
   const approved = document.getElementById("costApproveCheck").checked;
-  const isReal = currentMode() === "realistic";
-  document.getElementById("submitVideoBtn").disabled = !(approved && isReal);
+  const isAnim = currentMode() === "animated";
+  document.getElementById("submitVideoBtn").disabled = !(isAnim || approved);
 }
 
 async function refreshEstimate() {
@@ -434,16 +463,19 @@ document.getElementById("videoForm").addEventListener("submit", async (e) => {
   e.preventDefault();
   hideBanner();
   const m = currentModelObj();
+  const isAnim = currentMode() === "animated";
   const payload = {
-    provider: "fal",
+    provider: isAnim ? "local_animated" : "fal",
     video_mode: currentMode(),
-    model: m.id,
-    generation_mode: m.mode,
+    model: isAnim ? "animated/motion-graphics-v1" : m.id,
+    generation_mode: isAnim ? "animated" : m.mode,
     prompt: document.getElementById("promptInput").value.trim(),
-    duration: Number(document.getElementById("durationSelect").value),
-    resolution: document.getElementById("resolutionSelect").value,
-    aspect_ratio: document.getElementById("aspectSelect").value || "16:9",
-    source_draft_id: m.mode === "image_to_video" ? (Number(document.getElementById("sourceDraftSelect").value) || null) : null,
+    duration: Number(isAnim ? document.getElementById("animDurationSelect").value : document.getElementById("durationSelect").value),
+    resolution: isAnim ? "720P" : document.getElementById("resolutionSelect").value,
+    aspect_ratio: (isAnim ? document.getElementById("animAspectSelect").value : document.getElementById("aspectSelect").value) || "16:9",
+    animation_style: document.getElementById("animStyleSelect").value,
+    visual_theme: document.getElementById("animThemeSelect").value,
+    source_draft_id: (!isAnim && m.mode === "image_to_video") ? (Number(document.getElementById("sourceDraftSelect").value) || null) : null,
     visual_style: document.getElementById("visualStyleSelect").value,
     voiceover_language: document.getElementById("voiceLangSelect").value,
     voice_gender: document.getElementById("voiceGenderSelect").value,

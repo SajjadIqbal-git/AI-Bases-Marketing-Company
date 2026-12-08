@@ -77,6 +77,17 @@ DEFAULT_MODEL_PRICING: dict[str, ModelPricingConfig] = {
             "Indicative reference rate only; actual provider billing may differ.",
         ),
     ),
+    "animated/motion-graphics-v1": ModelPricingConfig(
+        provider="local_animated",
+        model="animated/motion-graphics-v1",
+        rates_per_second_usd={
+            "720P": 0.0,
+            "1080P": 0.0,
+        },
+        default_resolution="720P",
+        duration_buffer_seconds=0.0,
+        notes=("Local Pillow + FFmpeg animated rendering; $0.00 external API cost.",),
+    ),
 }
 
 

@@ -96,7 +96,7 @@ class TestPhase4VideoStudio(unittest.TestCase):
             self.assertEqual(caps.status_code, 200)
             body = caps.json()
             self.assertTrue(body["modes"]["realistic"]["available"])
-            self.assertFalse(body["modes"]["animated"]["available"])
+            self.assertTrue(body["modes"]["animated"]["available"])
             models = {m["model"]: m for m in body["modes"]["realistic"]["models"]}
             self.assertEqual(models[H3_T2V_MODEL]["supported_aspect_ratios"], ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"])
             self.assertIn(5, models[H3_T2V_MODEL]["supported_durations"])
@@ -167,13 +167,18 @@ class TestPhase4VideoStudio(unittest.TestCase):
                 "/api/video/jobs",
                 json={
                     "video_mode": "animated",
-                    "model": H3_T2V_MODEL,
-                    "generation_mode": "text_to_video",
-                    "prompt": "Animated test",
+                    "model": "animated/motion-graphics-v1",
+                    "generation_mode": "animated",
+                    "prompt": "Riyadh KAFD executive advisory showcase",
+                    "duration": 5,
+                    "aspect_ratio": "16:9",
+                    "animation_style": "brand_intro",
+                    "visual_theme": "executive_navy",
                     "cost_approved": True,
                 },
             )
-            self.assertEqual(anim.status_code, 400)
+            self.assertEqual(anim.status_code, 201)
+            self.assertEqual(anim.json()["job"]["generation_mode"], "animated")
 
             create = client.post(
                 "/api/video/jobs",
@@ -199,7 +204,7 @@ class TestPhase4VideoStudio(unittest.TestCase):
 
             lst = client.get("/api/video/jobs")
             self.assertEqual(lst.status_code, 200)
-            self.assertEqual(len(lst.json()["jobs"]), 1)
+            self.assertEqual(len(lst.json()["jobs"]), 2)
             self.assertEqual(lst.json()["jobs"][0]["id"], job["id"])
 
             imgs = client.get("/api/video/source-images")

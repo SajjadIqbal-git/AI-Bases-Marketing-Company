@@ -194,7 +194,7 @@ class TestPhase5VoiceoverAndSubtitles(unittest.TestCase):
             self.assertIn("beforeunload", page.text)
             self.assertIn("pagehide", page.text)
             self.assertIn("visibilitychange", page.text)
-            self.assertIn("Coming soon (Phase 8)", page.text)
+            self.assertIn("Animated Video (Motion Graphics)", page.text)
             self.assertIn("Phase 7", page.text)
 
             voices = client.get("/api/video/voices")

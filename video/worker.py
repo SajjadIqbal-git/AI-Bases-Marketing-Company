@@ -16,6 +16,9 @@ from dotenv import load_dotenv
 import db
 import temp_storage
 from video import jobs, storage
+from video.animated.planner import plan_animated_scenes
+from video.animated.renderer import AnimatedCancelledError, render_animated_video
+from video.composer import ComposerMissingDependencyError
 from video.providers.base import (
     ImageToVideoRequest,
     TextToVideoRequest,
@@ -143,8 +146,72 @@ class VideoWorker:
 
         return sub.request_id, list(sub.uploaded_input_urls)
 
+    def _process_animated_job(self, job: dict[str, Any]) -> str:
+        job_id = int(job["id"])
+        company_id = int(job["company_id"])
+        settings = job.get("settings") or {}
+        if not jobs.mark_submitting(job_id):
+            return str((jobs.get_job(job_id) or {}).get("status") or jobs.STATUS_FAILED)
+        try:
+            company = db.get_company(company_id)
+            plan = plan_animated_scenes(
+                company,
+                prompt=job["prompt"],
+                animation_style=str(settings.get("animation_style") or "brand_intro"),
+                visual_theme=str(settings.get("visual_theme") or "executive_navy"),
+                duration=int(settings.get("duration") or 5),
+                aspect_ratio=str(settings.get("aspect_ratio") or "16:9"),
+            )
+            jobs.mark_downloading(job_id)
+            storage_key, dest_path = self.storage.asset_path(job_id, "output.mp4")
+            work_dir = self.storage.job_dir(job_id) / "anim_frames"
+
+            def _is_cancelled() -> bool:
+                cur = jobs.get_job(job_id)
+                return bool(cur and cur["status"] in (jobs.STATUS_CANCEL_REQUESTED, jobs.STATUS_CANCELLED))
+
+            render_res = render_animated_video(
+                company=company,
+                plan=plan,
+                output_path=dest_path,
+                work_dir=work_dir,
+                cancel_check=_is_cancelled,
+            )
+            size_bytes, sha256 = storage.validate_video_file(render_res.output_path)
+            jobs.create_video_asset(
+                job_id=job_id,
+                company_id=company_id,
+                asset_type="video",
+                storage_key=storage_key,
+                content_type="video/mp4",
+                size_bytes=size_bytes,
+                sha256=sha256,
+            )
+            jobs.mark_completed(job_id, actual_cost_usd=0.0)
+            return jobs.STATUS_COMPLETED
+        except AnimatedCancelledError:
+            jobs.mark_cancelled(job_id, "Animated rendering cancelled by user.")
+            return jobs.STATUS_CANCELLED
+        except ComposerMissingDependencyError as exc:
+            return jobs.mark_failed_or_retry(
+                job_id,
+                error_code="missing_ffmpeg",
+                error_message=str(exc),
+                retryable=False,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("Animated video job %s failed: %s", job_id, exc)
+            return jobs.mark_failed_or_retry(
+                job_id,
+                error_code="animated_render_error",
+                error_message=f"Animated rendering failed: {exc}",
+                retryable=False,
+            )
+
     def process_job(self, job: dict[str, Any]) -> str:
         """Execute a claimed job through submission, polling, download, validation, and cleanup."""
+        if job.get("generation_mode") == "animated":
+            return self._process_animated_job(job)
         job_id = int(job["id"])
         company_id = int(job["company_id"])
         model = str(job["model"])
