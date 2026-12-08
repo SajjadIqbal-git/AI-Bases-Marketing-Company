@@ -117,6 +117,49 @@ CREATE TABLE IF NOT EXISTS video_assets (
 
 CREATE INDEX IF NOT EXISTS idx_video_assets_job ON video_assets(job_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_video_assets_status_exp ON video_assets(status, expires_at);
+
+CREATE TABLE IF NOT EXISTS social_connections (
+    id INTEGER PRIMARY KEY,
+    company_id INTEGER NOT NULL,
+    platform TEXT NOT NULL,
+    account_id TEXT NOT NULL,
+    account_name TEXT,
+    access_token_enc TEXT NOT NULL,
+    refresh_token_enc TEXT,
+    scopes TEXT,
+    expires_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (company_id) REFERENCES companies(id),
+    UNIQUE(company_id, platform, account_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_social_conn_company ON social_connections(company_id, platform);
+
+CREATE TABLE IF NOT EXISTS video_publications (
+    id INTEGER PRIMARY KEY,
+    job_id INTEGER NOT NULL,
+    company_id INTEGER NOT NULL,
+    platform TEXT NOT NULL,
+    idempotency_key TEXT,
+    caption TEXT,
+    status TEXT NOT NULL,
+    platform_post_id TEXT,
+    platform_post_url TEXT,
+    warnings_json TEXT,
+    error_message TEXT,
+    attempt_count INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    published_at TEXT,
+    FOREIGN KEY (job_id) REFERENCES video_jobs(id),
+    FOREIGN KEY (company_id) REFERENCES companies(id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_video_pub_job ON video_publications(job_id, platform, id DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_video_pub_idempotency
+    ON video_publications(company_id, job_id, platform, idempotency_key)
+    WHERE idempotency_key IS NOT NULL;
 """
 
 def _now() -> str:

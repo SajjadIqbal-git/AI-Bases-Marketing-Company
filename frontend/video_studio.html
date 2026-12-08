@@ -177,6 +177,18 @@
           <button type="button" id="cancelJobBtn" class="ghost" hidden>Cancel Job</button>
         </div>
       </div>
+      <div id="publishPanel" class="alts" hidden>
+        <p class="review-kicker">Publish Video</p>
+        <label>Caption
+          <textarea id="publishCaption" rows="3" maxlength="3000" placeholder="Caption for your social post..."></textarea>
+        </label>
+        <div id="platformCheckboxes" class="job-list"></div>
+        <div class="actions">
+          <button type="button" id="checkCompatBtn" class="ghost">Check Compatibility</button>
+          <button type="button" id="publishVideoBtn" class="primary">Publish Selected</button>
+        </div>
+        <div id="publishResults" class="hint"></div>
+      </div>
       <div class="alts">
         <p>Recent video jobs (temporary 24h local storage)</p>
         <div id="jobList" class="job-list">
@@ -368,8 +380,14 @@ function renderActiveJob(job) {
     stage.innerHTML = `<video class="video-preview" controls src="${mediaUrl}"></video>`;
     dl.href = `${mediaUrl}?download=1`;
     dl.hidden = false;
+    document.getElementById("publishPanel").hidden = false;
+    if (!document.getElementById("publishCaption").value) {
+      document.getElementById("publishCaption").value = job.prompt.slice(0, 280);
+    }
+    loadPlatforms();
   } else {
     dl.hidden = true;
+    document.getElementById("publishPanel").hidden = true;
     stage.innerHTML = `<div class="missing">Status: ${pill.textContent}</div>`;
   }
 
@@ -538,5 +556,63 @@ populateModels();
 syncModeUI();
 loadSourceImages();
 loadJobs();
+
+async function loadPlatforms() {
+  const resp = await fetch("/api/video/social/platforms", { credentials: "same-origin" });
+  const data = await resp.json();
+  const box = document.getElementById("platformCheckboxes");
+  if (!data.ok || !box) return;
+  box.innerHTML = "";
+  (data.platforms || []).forEach(p => {
+    const lbl = document.createElement("label");
+    lbl.className = "checkline";
+    const statusText = p.headless_api_available
+      ? (p.connected ? `Connected (${p.account_name || "account"})` : "Not connected")
+      : "Manual upload required (no headless API)";
+    lbl.innerHTML = `<input type="checkbox" name="pub_platform" value="${p.platform}"> <span><strong>${p.display_name}</strong> · ${statusText}</span>`;
+    box.appendChild(lbl);
+  });
+}
+
+function selectedPlatforms() {
+  return [...document.querySelectorAll('input[name="pub_platform"]:checked')].map(x => x.value);
+}
+
+document.getElementById("checkCompatBtn")?.addEventListener("click", async () => {
+  if (!selectedJobId) return;
+  const platforms = selectedPlatforms();
+  if (!platforms.length) { showBanner("Select at least one platform.", false); return; }
+  const resp = await fetch(`/api/video/jobs/${selectedJobId}/publish-check`, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ platforms }),
+  });
+  const data = await resp.json();
+  if (!data.ok) { showBanner(data.message || "Compatibility check failed.", false); return; }
+  const lines = Object.entries(data.reports).map(([k, r]) => {
+    const msg = [...(r.errors || []), ...(r.warnings || [])].join("; ") || "Compatible";
+    return `${k}: ${r.compatible ? "OK" : "BLOCKED"} (${msg})`;
+  });
+  document.getElementById("publishResults").textContent = lines.join(" | ");
+});
+
+document.getElementById("publishVideoBtn")?.addEventListener("click", async () => {
+  if (!selectedJobId) return;
+  const platforms = selectedPlatforms();
+  const caption = document.getElementById("publishCaption").value.trim();
+  if (!platforms.length || !caption) { showBanner("Select platforms and enter a caption.", false); return; }
+  const resp = await fetch(`/api/video/jobs/${selectedJobId}/publish`, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ platforms, caption, confirmed: true }),
+  });
+  const data = await resp.json();
+  if (!data.ok) { showBanner(data.message || "Publishing failed.", false); return; }
+  const summary = (data.results || []).map(r => `${r.platform}: ${r.status}${r.error_message ? " (" + r.error_message + ")" : ""}`).join(" | ");
+  document.getElementById("publishResults").textContent = summary;
+  showBanner("Publishing request processed.", true);
+});
 </script>
 {% endblock %}

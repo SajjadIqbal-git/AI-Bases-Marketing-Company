@@ -39,6 +39,14 @@ from video.providers.fal_provider import (
     HAILUO02_I2V_MODEL,
     FalVideoProvider,
 )
+from video.social import (
+    SocialPublishingError,
+    check_publish_compatibility,
+    list_company_platforms,
+    list_job_publications,
+    publish_video_to_platforms,
+    save_social_connection,
+)
 from video.subtitles import SubtitleError, SubtitleStyle, build_subtitles, translate_script
 from video.voiceover import (
     VoiceoverError,
@@ -136,6 +144,29 @@ class ComposeJobPayload(BaseModel):
     music_volume: float = 0.20
     duck_music: bool = True
     fade_seconds: float = 0.5
+
+
+class SocialConnectionPayload(BaseModel):
+    platform: str
+    account_id: str = Field(..., min_length=1, max_length=256)
+    account_name: str = ""
+    access_token: str = Field(..., min_length=1, max_length=4096)
+    refresh_token: str | None = None
+    scopes: str = ""
+
+
+class SocialPublishCheckPayload(BaseModel):
+    platforms: list[str] = Field(..., min_length=1)
+    public_video_url: str | None = None
+
+
+class SocialPublishPayload(BaseModel):
+    platforms: list[str] = Field(..., min_length=1)
+    caption: str = Field(..., min_length=1, max_length=3000)
+    title: str = ""
+    public_video_url: str | None = None
+    idempotency_key: str | None = Field(default=None, max_length=128)
+    confirmed: bool = False
 
 
 def _require_company_id(request: Request) -> int | JSONResponse:
@@ -982,3 +1013,86 @@ def get_composed_media(request: Request, job_id: int, download: int = 0):
     if download:
         headers["Content-Disposition"] = f'attachment; filename="postroom-composed-{job_id}.mp4"'
     return FileResponse(path, media_type="video/mp4", headers=headers)
+
+
+@router.get("/social/platforms")
+def get_social_platforms(request: Request):
+    company_id = _require_company_id(request)
+    if isinstance(company_id, JSONResponse):
+        return company_id
+    return {"ok": True, "platforms": list_company_platforms(company_id)}
+
+
+@router.post("/social/connections")
+def upsert_social_connection(request: Request, body: SocialConnectionPayload):
+    company_id = _require_company_id(request)
+    if isinstance(company_id, JSONResponse):
+        return company_id
+    try:
+        conn = save_social_connection(
+            company_id=company_id,
+            platform=body.platform,
+            account_id=body.account_id,
+            account_name=body.account_name,
+            access_token=body.access_token,
+            refresh_token=body.refresh_token,
+            scopes=body.scopes,
+        )
+    except SocialPublishingError as exc:
+        return JSONResponse({"ok": False, "message": str(exc)}, status_code=400)
+    return {"ok": True, "connection": conn}
+
+
+@router.post("/jobs/{job_id}/publish-check")
+def publish_compatibility_check(request: Request, job_id: int, body: SocialPublishCheckPayload):
+    company_id = _require_company_id(request)
+    if isinstance(company_id, JSONResponse):
+        return company_id
+    try:
+        res = check_publish_compatibility(
+            company_id=company_id,
+            job_id=job_id,
+            platforms=body.platforms,
+            public_video_url=body.public_video_url,
+        )
+    except SocialPublishingError as exc:
+        code = 404 if exc.code == "not_found" else 400
+        return JSONResponse({"ok": False, "message": str(exc)}, status_code=code)
+    return {"ok": True, **res}
+
+
+@router.post("/jobs/{job_id}/publish")
+def publish_video_job(request: Request, job_id: int, body: SocialPublishPayload):
+    company_id = _require_company_id(request)
+    if isinstance(company_id, JSONResponse):
+        return company_id
+    if not body.confirmed:
+        return JSONResponse(
+            {"ok": False, "message": "Explicit publishing confirmation is required."},
+            status_code=400,
+        )
+    try:
+        results = publish_video_to_platforms(
+            company_id=company_id,
+            job_id=job_id,
+            platforms=body.platforms,
+            caption=body.caption,
+            title=body.title,
+            public_video_url=body.public_video_url,
+            idempotency_key=body.idempotency_key,
+        )
+    except SocialPublishingError as exc:
+        code = 404 if exc.code == "not_found" else 400
+        return JSONResponse({"ok": False, "message": str(exc)}, status_code=code)
+    return {"ok": True, "results": results}
+
+
+@router.get("/jobs/{job_id}/publications")
+def get_job_publications(request: Request, job_id: int):
+    company_id = _require_company_id(request)
+    if isinstance(company_id, JSONResponse):
+        return company_id
+    job = jobs.get_job_for_company(job_id, company_id)
+    if job is None:
+        return JSONResponse({"ok": False, "message": "Video job not found."}, status_code=404)
+    return {"ok": True, "publications": list_job_publications(job_id, company_id)}
