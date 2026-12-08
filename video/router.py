@@ -13,6 +13,14 @@ from pydantic import BaseModel, Field
 import db
 import linkedin
 from video import jobs, storage
+from video.composer import (
+    ComposerError,
+    ComposerMissingDependencyError,
+    CompositionCancelledError,
+    ComposeOptions,
+    check_ffmpeg_available,
+    compose_video,
+)
 from video.cultural import validate_video_content, validate_video_scene
 from video.pricing import PricingError, SpendApprovalError, SpendLimitExceededError, estimate_cost
 from video.prompt_helper import build_video_prompt
@@ -109,6 +117,16 @@ class CulturalValidatePayload(BaseModel):
     script_ar: str = ""
     dialect: str = "msa"
     apply_corrections: bool = False
+
+
+class ComposeJobPayload(BaseModel):
+    aspect_ratio: str = "16:9"
+    use_voiceover: bool = True
+    use_subtitles: bool = True
+    music_track: str = "none"  # "none" or safe filename inside assets/music/
+    music_volume: float = 0.20
+    duck_music: bool = True
+    fade_seconds: float = 0.5
 
 
 def _require_company_id(request: Request) -> int | JSONResponse:
@@ -772,3 +790,134 @@ def validate_job_cultural(request: Request, job_id: int, body: CulturalValidateP
             applied = True
 
     return {"ok": True, "applied_to_queued_job": applied, **result}
+
+
+@router.get("/composer/status")
+def composer_status(request: Request):
+    company_id = _require_company_id(request)
+    if isinstance(company_id, JSONResponse):
+        return company_id
+    try:
+        ff, fp = check_ffmpeg_available()
+        return {"ok": True, "ffmpeg_available": True, "ffmpeg": Path(ff).name, "ffprobe": Path(fp).name}
+    except ComposerMissingDependencyError as exc:
+        return {"ok": True, "ffmpeg_available": False, "message": str(exc)}
+
+
+@router.post("/jobs/{job_id}/compose")
+def compose_job_media(request: Request, job_id: int, body: ComposeJobPayload):
+    company_id = _require_company_id(request)
+    if isinstance(company_id, JSONResponse):
+        return company_id
+
+    job = jobs.get_job_for_company(job_id, company_id)
+    if job is None:
+        return JSONResponse({"ok": False, "message": "Video job not found."}, status_code=404)
+    if job["status"] != jobs.STATUS_COMPLETED:
+        return JSONResponse(
+            {"ok": False, "message": "Source video must be COMPLETED before composition."},
+            status_code=409,
+        )
+
+    vstorage = storage.get_video_storage()
+    assets = jobs.list_job_assets(job_id, company_id)
+
+    def _find_ready(asset_type: str) -> Path | None:
+        for a in assets:
+            if a["asset_type"] == asset_type and a["status"] == storage.ASSET_READY:
+                p = vstorage.resolve_existing(a["storage_key"])
+                if p is not None:
+                    return p
+        return None
+
+    video_path = _find_ready("video")
+    if video_path is None:
+        return JSONResponse({"ok": False, "message": "Source MP4 asset is missing or expired."}, status_code=404)
+
+    vo_path = _find_ready("voiceover") if body.use_voiceover else None
+    sub_path = (_find_ready("subtitles_ass") or _find_ready("subtitles_srt")) if body.use_subtitles else None
+
+    music_path: Path | None = None
+    if body.music_track and body.music_track != "none":
+        music_dir = (Path(__file__).resolve().parent.parent / "assets" / "music").resolve()
+        safe_name = Path(body.music_track).name
+        candidate = (music_dir / safe_name).resolve()
+        if not candidate.is_relative_to(music_dir) or not candidate.is_file():
+            return JSONResponse({"ok": False, "message": "Selected background music track was not found."}, status_code=400)
+        music_path = candidate
+
+    out_key, out_path = vstorage.asset_path(job_id, "composed.mp4")
+
+    def _is_cancelled() -> bool:
+        cur = jobs.get_job(job_id)
+        return bool(cur and cur["status"] in (jobs.STATUS_CANCEL_REQUESTED, jobs.STATUS_CANCELLED))
+
+    try:
+        result = compose_video(
+            video_path=video_path,
+            output_path=out_path,
+            voiceover_path=vo_path,
+            music_path=music_path,
+            subtitle_path=sub_path,
+            options=ComposeOptions(
+                aspect_ratio=body.aspect_ratio,
+                music_volume=max(0.0, min(1.0, float(body.music_volume))),
+                duck_music=body.duck_music,
+                fade_seconds=max(0.0, min(2.0, float(body.fade_seconds))),
+                burn_subtitles=body.use_subtitles and sub_path is not None,
+            ),
+            cancel_check=_is_cancelled,
+        )
+    except ComposerMissingDependencyError as exc:
+        return JSONResponse({"ok": False, "message": str(exc)}, status_code=503)
+    except CompositionCancelledError as exc:
+        return JSONResponse({"ok": False, "message": str(exc)}, status_code=409)
+    except ComposerError as exc:
+        return JSONResponse({"ok": False, "message": str(exc)}, status_code=400)
+
+    import hashlib
+
+    sha256 = hashlib.sha256(result.output_path.read_bytes()).hexdigest()
+    composed_asset = jobs.create_video_asset(
+        job_id=job_id,
+        company_id=company_id,
+        asset_type="composed_video",
+        storage_key=out_key,
+        content_type="video/mp4",
+        size_bytes=result.probe.size_bytes,
+        sha256=sha256,
+    )
+    return {
+        "ok": True,
+        "asset_id": composed_asset["id"],
+        "media_url": f"/api/video/jobs/{job_id}/composed",
+        "probe": result.probe.to_dict(),
+        "used_voiceover": result.used_voiceover,
+        "used_music": result.used_music,
+        "used_subtitles": result.used_subtitles,
+        "used_ducking": result.used_ducking,
+    }
+
+
+@router.get("/jobs/{job_id}/composed")
+def get_composed_media(request: Request, job_id: int, download: int = 0):
+    company_id = _require_company_id(request)
+    if isinstance(company_id, JSONResponse):
+        return company_id
+    job = jobs.get_job_for_company(job_id, company_id)
+    if job is None:
+        return JSONResponse({"ok": False, "message": "Video job not found."}, status_code=404)
+    assets = [
+        a
+        for a in jobs.list_job_assets(job_id, company_id)
+        if a["asset_type"] == "composed_video" and a["status"] == storage.ASSET_READY
+    ]
+    if not assets:
+        return JSONResponse({"ok": False, "message": "Composed video not found."}, status_code=404)
+    path = storage.get_video_storage().resolve_existing(assets[0]["storage_key"])
+    if path is None:
+        return JSONResponse({"ok": False, "message": "Composed video file is missing."}, status_code=404)
+    headers = {}
+    if download:
+        headers["Content-Disposition"] = f'attachment; filename="postroom-composed-{job_id}.mp4"'
+    return FileResponse(path, media_type="video/mp4", headers=headers)
