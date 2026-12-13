@@ -57,14 +57,21 @@ Also required for video: FFmpeg + FFprobe (`FFMPEG_BIN` / `FFPROBE_BIN` in `.env
 
 ## Free videos ($0)
 
-With `VIDEO_FREE_MODE=1` every video made in the app comes from the free engine (`video_engine/`), and paid
-providers are never called even when `FAL_KEY` / `OPENAI_API_KEY` are set. On the Create page:
+The Create page's **Animated Video** card is always made by the free engine (`video_engine.pipeline`), with
+a style choice: 2D character animation, 3D character animation, or realistic stock + AI. The old text-slide
+renderer is no longer used for new videos. With `VIDEO_FREE_MODE=1` every other card is free too, and paid
+providers are never called even when `FAL_KEY` / `OPENAI_API_KEY` are set:
 
 | Card | What it makes |
 |---|---|
-| Realistic AI Video | `realistic` style: stock footage / free AI images |
-| Talking presenter | `3d` style: a 3D character presents the script |
-| Animated Video | `2d` or `3d` character (the old motion-graphics styles become the 2D character) |
+| Realistic AI Video | `realistic` style: stock footage / free AI images (paid fal.ai video when free mode is off) |
+| Talking presenter | `3d` style: a 3D character presents the script (paid fal.ai presenter when free mode is off) |
+| Animated Video | `2d`, `3d` or `realistic`, always free |
+
+The 2D sets use the illustrated backgrounds in `assets/2d/<set>/back.png` (made once with
+`python scripts/make_2d_assets.py`, Cloudflare FLUX free tier; `--force` remakes them). Both character
+styles move the camera: a slow push-in through every scene, a settle-in on the opening shot, a punch-in when
+the invoice prints, and a pull-back reveal on the call to action.
 
 No cost approval is shown and every job records $0. `scripts/make_free_video.py` makes the same videos from
 the command line and blanks the paid keys before it starts.

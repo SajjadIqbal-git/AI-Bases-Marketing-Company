@@ -16,14 +16,12 @@ from pydantic import BaseModel, Field
 import db
 from video import jobs, storage
 from video.animated.planner import (
-    ANIMATION_STYLES,
     CARTOON_CHARACTER_STYLE,
     CARTOON_CHARACTERS,
     CHARACTER_3D_STYLE,
     SUPPORTED_ANIMATED_ASPECTS,
     SUPPORTED_ANIMATED_DURATIONS,
     VISUAL_THEMES,
-    plan_animated_scenes,
 )
 from video.composer import (
     ComposerError,
@@ -478,12 +476,10 @@ def get_capabilities(request: Request):
             "animated": {
                 "available": True,
                 "configured": True,
-                "model": FREE_ENGINE_MODEL if free else "animated/motion-graphics-v1",
+                "model": FREE_ENGINE_MODEL,
                 "supported_durations": list(SUPPORTED_ANIMATED_DURATIONS),
                 "supported_aspect_ratios": list(SUPPORTED_ANIMATED_ASPECTS),
-                "animation_styles": [
-                    {"key": k, "label": v} for k, v in (FREE_ANIMATION_STYLES if free else ANIMATION_STYLES).items()
-                ],
+                "animation_styles": [{"key": k, "label": v} for k, v in ENGINE_ANIMATION_STYLES.items()],
                 # Cartoon presenter style: an anime-style Saudi character with lip sync, gestures and a moving
                 # illustrated office, rendered locally at no cost (voiceover provider costs are unchanged).
                 "cartoon_character_style": CARTOON_CHARACTER_STYLE,
@@ -585,21 +581,24 @@ REEL_MAX_SECONDS = 60
 # The free video engine (video_engine): script + voice on free tiers, everything rendered on this server.
 FREE_ENGINE_PROVIDER = "free_engine"
 FREE_ENGINE_MODEL = "free/scene-video-v1"
-# Animated styles offered in free mode: both are a talking, gesturing character over moving sets.
-FREE_ANIMATION_STYLES: dict[str, str] = {
-    "anim_2d": "2D animated character",
-    "anim_3d": "3D animated character",
+# Styles of the Animated card (always made by video_engine.pipeline, never the old text-slide renderer).
+ENGINE_ANIMATION_STYLES: dict[str, str] = {
+    "anim_2d": "2D character animation",
+    "anim_3d": "3D character animation",
+    "anim_realistic": "Realistic stock + AI",
 }
 
 
 def free_engine_style(video_mode: str, generation_mode: str, animation_style: str) -> str:
-    """Which free-engine style ("realistic" | "2d" | "3d") a Create-page request maps to.
+    """Which engine style ("realistic" | "2d" | "3d") a Create-page request maps to.
 
-    Talking presenter -> 3D character presenter. Animated -> 3D for the 3D choices, otherwise 2D (the old
-    motion-graphics styles had no character, so they now get the 2D character). Everything else -> realistic."""
+    Talking presenter -> 3D character presenter. Animated -> the chosen style; the old motion-graphics and
+    cartoon styles had no real character, so they get the 2D character. Everything else -> realistic."""
     if generation_mode == "talking_avatar":
         return "3d"
     if video_mode == "animated" or generation_mode == "animated":
+        if animation_style == "anim_realistic":
+            return "realistic"
         return "3d" if animation_style in ("anim_3d", CHARACTER_3D_STYLE) else "2d"
     return "realistic"
 
@@ -824,6 +823,9 @@ def _create_free_engine_job(company_id: int, norm_platform: str, body: CreateVid
         return JSONResponse({"ok": False, "message": "Duration must be between 5 and 60 seconds."}, status_code=400)
     if body.aspect_ratio not in ("16:9", "9:16", "1:1"):
         return JSONResponse({"ok": False, "message": f"Unsupported aspect ratio '{body.aspect_ratio}'."}, status_code=400)
+    if body.cartoon_character not in CARTOON_CHARACTERS:
+        return JSONResponse({"ok": False, "message": f"Unsupported character '{body.cartoon_character}'. "
+                                                     "Choose auto, male or female."}, status_code=400)
     lang = body.voiceover_language if body.voiceover_language in ("en", "ar") else (
         "ar" if body.subtitle_language == "ar" else "en")
     character = _free_character(body.cartoon_character, body.voice_gender)
@@ -879,141 +881,17 @@ def create_job(request: Request, body: CreateVideoJobPayload):
 
     from video.voiceover import free_mode
 
-    if free_mode():
-        # $0 guarantee: whatever the page asked for, the free video engine makes it. No paid API is called.
+    if free_mode() or body.provider == FREE_ENGINE_PROVIDER or (
+        body.video_mode == "animated" and body.provider != "openai_video"
+    ):
+        # Animated videos are always made by video_engine.pipeline (2D / 3D character or realistic stock + AI);
+        # in free mode every video is ($0 guarantee: no paid API is called).
         return _create_free_engine_job(company_id, norm_platform, body)
 
     if body.generation_mode == "talking_avatar" and body.provider != "fal":
         return JSONResponse(
             {"ok": False, "message": "Talking presenter videos need the fal.ai provider. It is not selected for this request."},
             status_code=400,
-        )
-
-    if body.video_mode == "animated" and body.provider != "openai_video":
-        company = db.get_company(company_id)
-        effective_prompt = (body.prompt or "").strip()
-        if not effective_prompt:
-            built = build_video_prompt(
-                company,
-                brief="",
-                generation_mode="animated",
-                aspect_ratio=body.aspect_ratio,
-                duration=body.duration or 15,
-                use_ai=False,
-            )
-            effective_prompt = built.get("prompt") or f"{(company or {}).get('company_name') or 'Company'} promotional video"
-        is_3d = body.animation_style == CHARACTER_3D_STYLE
-        if body.animation_style in (CARTOON_CHARACTER_STYLE, CHARACTER_3D_STYLE) and body.cartoon_character not in CARTOON_CHARACTERS:
-            return JSONResponse(
-                {"ok": False, "message": f"Unsupported cartoon_character '{body.cartoon_character}'."}, status_code=400
-            )
-        char_costs: dict[str, Any] | None = None
-        if is_3d:
-            if body.aspect_ratio not in SUPPORTED_ANIMATED_ASPECTS:
-                return JSONResponse({"ok": False, "message": f"Unsupported aspect ratio '{body.aspect_ratio}'."}, status_code=400)
-            char_costs = character_3d_costs(
-                company_id, body.cartoon_character, body.presenter_age, body.voice_gender, body.aspect_ratio
-            )
-        if body.duration_mode == "auto" or body.duration is None:
-            rec = recommend_duration(
-                prompt=body.prompt,
-                platform=norm_platform,
-                video_mode="animated",
-                voiceover_language=body.voiceover_language,
-            )
-            dur = int(rec["recommended_duration"])
-        else:
-            dur = int(body.duration)
-        try:
-            plan = plan_animated_scenes(
-                company,
-                prompt=effective_prompt,
-                animation_style=body.animation_style,
-                visual_theme=body.visual_theme,
-                duration=dur,
-                aspect_ratio=body.aspect_ratio,
-            )
-        except ValueError as exc:
-            return JSONResponse({"ok": False, "message": str(exc)}, status_code=400)
-
-        anim_settings: dict[str, Any] = {
-            "duration": dur,
-            "resolution": "720P",
-            "aspect_ratio": body.aspect_ratio,
-            "video_mode": "animated",
-            "animation_style": body.animation_style,
-            "cartoon_character": body.cartoon_character if body.animation_style == CARTOON_CHARACTER_STYLE else None,
-            "visual_theme": body.visual_theme,
-            "voiceover_language": body.voiceover_language,
-            "voiceover_provider": body.voiceover_provider,
-            "voiceover_speed": body.voiceover_speed,
-            "voice_gender": body.voice_gender,
-            "voice_tone": body.voice_tone, "presenter_age": body.presenter_age,
-            "subtitle_language": body.subtitle_language,
-            "subtitle_font_name": body.subtitle_font_name,
-            "subtitle_font_size": body.subtitle_font_size,
-            "subtitle_text_color": body.subtitle_text_color,
-            "subtitle_position": body.subtitle_position,
-            "subtitle_background_opacity": body.subtitle_background_opacity,
-            "background_music": body.background_music,
-            "music_volume": body.music_volume,
-            "voiceover_volume": body.voiceover_volume,
-            "duck_music": body.duck_music,
-            "target_platform": norm_platform,
-            "auto_compose": body.auto_compose,
-            "scene_count": len(plan.scenes),
-        }
-        extra_usd, extra_note, approved, cap = 0.0, None, True, 0.0
-        if is_3d and char_costs is not None:
-            # The presenter talks, so it always has a voice (and the mix step must run); captions are drawn
-            # word-by-word inside the picture, so the composer must not burn a second subtitle track.
-            vo_lang = body.voiceover_language if body.voiceover_language in ("en", "ar") else "en"
-            anim_settings.update({
-                "voiceover_language": vo_lang,
-                "auto_compose": True,
-                "subtitle_language": "none",
-                "captions_in_picture": True,
-                "character_gender": char_costs["gender"],
-                "presenter_age": char_costs["age_group"],
-                "voice_gender": char_costs["gender"],
-                "character_pack": char_costs["pack"],
-                "cartoon_character": body.cartoon_character,
-            })
-            extra_usd = float(char_costs["total_usd"])
-            extra_note = char_costs["note"]
-            # Image generation is only charged once (new presenter / new brand sets) and needs approval.
-            approved = bool(body.cost_approved) if char_costs["one_time_usd"] > 0 else True
-            cap = None
-        try:
-            job, estimate, created = jobs.create_video_job(
-                company_id=company_id,
-                provider="local_animated",
-                model="animated/motion-graphics-v1",
-                generation_mode="animated",
-                prompt=effective_prompt,
-                settings=anim_settings,
-                duration_seconds=dur,
-                resolution="720P",
-                cost_approved=approved,
-                max_spend_usd=cap,
-                idempotency_key=body.idempotency_key,
-                extra_cost_usd=extra_usd,
-                extra_cost_note=extra_note,
-            )
-        except CompanyQuotaError as exc:
-            return JSONResponse({"ok": False, "message": str(exc)}, status_code=429)
-        except (SpendApprovalError, SpendLimitExceededError, PricingError) as exc:
-            return JSONResponse({"ok": False, "message": str(exc)}, status_code=400)
-        return JSONResponse(
-            {
-                "ok": True,
-                "created": created,
-                "job": _serialize_job(job),
-                "cost_estimate": estimate.to_dict(),
-                "scene_plan": plan.to_dict(),
-                **({"character": char_costs} if char_costs else {}),
-            },
-            status_code=201 if created else 200,
         )
 
     if body.provider == "openai_video":

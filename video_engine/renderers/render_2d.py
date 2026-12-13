@@ -49,6 +49,12 @@ def _mix(a: RGB, b: RGB, k: float) -> RGB:
     return tuple(int(round(a[i] + (b[i] - a[i]) * k)) for i in range(3))  # type: ignore[return-value]
 
 
+def _smooth(p: float) -> float:
+    """Smoothstep on [0, 1] (clamped): eases in and out."""
+    p = max(0.0, min(1.0, p))
+    return p * p * (3 - 2 * p)
+
+
 def _ease_back(p: float) -> float:
     p = max(0.0, min(1.0, p))
     c1 = 1.70158
@@ -580,7 +586,35 @@ class Flat2DWorld:
         if s.fg is not None:
             frame.alpha_composite(s.fg)
         self._draw_icon(frame, bi, t, lt)
-        return frame.convert("RGB")
+        return self._camera(frame.convert("RGB"), bi, t, lt)
+
+    def camera_zoom(self, bi: int, t: float, lt: float) -> float:
+        """Camera zoom for scene ``bi``: a slow push-in through every scene, plus key moments - the opening
+        shot settles in from slightly wide, the camera punches in as the invoice prints, and the call to action
+        opens with a pull-back reveal."""
+        perf = self.tl.performance[bi]
+        dur = max(0.6, perf.t1 - perf.t0)
+        z = 1.0 + 0.04 * _smooth(lt / dur)
+        if bi == 0:
+            z += 0.07 * (1.0 - _smooth(lt / 1.1))
+        if perf.prop == "invoice" and perf.prop_t > 0:
+            z += 0.07 * _smooth((t - perf.prop_t) / 0.8)
+        if perf.kind == "cta":
+            z = 1.0 + 0.07 * (1.0 - _smooth(lt / 1.2))
+        return z
+
+    def _camera(self, frame: Image.Image, bi: int, t: float, lt: float) -> Image.Image:
+        """Zoom the drawn scene about the point the character points at (the title, invoice or end card), so
+        that point - and the text and invoice drawn over the video - stays put while the set moves in."""
+        z = self.camera_zoom(bi, t, lt)
+        if z <= 1.0005:
+            return frame
+        W, H = self.W, self.H
+        neck_x, _, _ = self._neck(bi)
+        cx, cy = self._target(bi, neck_x)
+        cx, cy = min(max(cx, 0.0), W), min(max(cy, 0.0), H)
+        x0, y0 = cx - cx / z, cy - cy / z
+        return frame.resize((W, H), Image.Resampling.BILINEAR, box=(x0, y0, x0 + W / z, y0 + H / z))
 
     def _neck(self, bi: int) -> tuple[float, float, float]:
         perf = self.tl.performance[bi]

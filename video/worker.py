@@ -1034,6 +1034,9 @@ class VideoWorker:
         dest_key, dest_path = self.storage.asset_path(job_id, "output.mp4")
         job_dir = self.storage.job_dir(job_id)
         try:
+            from video.composer import check_ffmpeg_available
+
+            check_ffmpeg_available()  # a clear "install FFmpeg" error instead of a failed render
             jobs.mark_downloading(job_id)
             if _is_cancelled():
                 jobs.mark_cancelled(job_id, "Cancelled by user.")
@@ -1070,7 +1073,21 @@ class VideoWorker:
                 size_bytes=size_bytes,
                 sha256=sha256,
             )
+            # Closed-caption file for platform uploads (captions are also drawn in the picture, so the
+            # .ass styling file is not registered: re-editing with it would burn the captions twice).
+            srt_file = Path(res.path).with_suffix(".srt")
+            if srt_file.is_file():
+                srt = srt_file.read_bytes()
+                srt_key, _ = self.storage.asset_path(job_id, "subtitles.srt")
+                self.storage.put_bytes(srt_key, srt)
+                jobs.create_video_asset(
+                    job_id=job_id, company_id=company_id, asset_type="subtitles_srt", storage_key=srt_key,
+                    content_type="text/plain; charset=utf-8", size_bytes=len(srt),
+                    sha256=hashlib.sha256(srt).hexdigest(),
+                )
             return jobs.mark_completed(job_id, actual_cost_usd=0.0)
+        except ComposerMissingDependencyError as exc:
+            return jobs.mark_failed_or_retry(job_id, error_code="missing_ffmpeg", error_message=str(exc), retryable=False)
         except FreeVideoError as exc:
             return jobs.mark_failed_or_retry(
                 job_id, error_code="free_engine_error", error_message=str(exc), retryable=True,

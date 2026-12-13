@@ -226,18 +226,15 @@
             <button type="button" class="style-card" data-style="animated" id="styleCardAnimated" aria-pressed="false">
               {{ ui_icon("animated", 22) }}
               <strong>Animated Video</strong>
-              <span class="hint" id="animatedCardHint">Branded motion graphics, a cartoon presenter, or a realistic 3D presenter who talks with lip sync.</span>
+              <span class="hint" id="animatedCardHint">A talking 2D or 3D character in moving scenes, or realistic stock footage with AI images. Free.</span>
             </button>
           </div>
           <div class="video-grid" id="animatedOptions" hidden style="margin-top:0.875rem">
             <label>Animation style
               <select id="animationStyleSelect">
-                <option value="brand_intro" selected>Logo &amp; Brand Introduction</option>
-                <option value="promo">Product &amp; Service Promo</option>
-                <option value="explainer">Explainer Multi-Scene</option>
-                <option value="typography">Business Kinetic Typography</option>
-                <option value="cartoon_character">Cartoon character (anime style)</option>
-                <option value="character_3d">3D presenter (realistic, lip-synced)</option>
+                <option value="anim_2d" selected>2D character animation</option>
+                <option value="anim_3d">3D character animation</option>
+                <option value="anim_realistic">Realistic stock + AI</option>
               </select>
             </label>
             <label id="cartoonCharacterWrap" hidden><span id="cartoonCharacterLabel">Cartoon character</span>
@@ -669,44 +666,30 @@ function selectStyle(style) {
   refreshEstimate();
 }
 
-/** Animated style + cartoon presenter controls are only shown for the Animated card. */
+/** Engine options: the Animated card's style (2D / 3D character, realistic stock + AI) and the character.
+ *  Animated videos are always made by the video engine at no cost; in free mode the Realistic and
+ *  Presenter cards are too (the presenter is the 3D character). */
 function syncAnimatedOptions() {
   const isAnim = selectedStyle === "animated";
   const style = $("animationStyleSelect").value;
-  if (freeMode) {
-    // Free engine: both animated styles (and the presenter) are a talking character, so the character
-    // picker is shown for them; the narrator's voice follows the character.
-    const is3d = selectedStyle === "talking_avatar" || (isAnim && style === "anim_3d");
-    $("animatedOptions").hidden = !(isAnim || selectedStyle === "talking_avatar");
-    $("animationStyleSelect").closest("label").hidden = !isAnim;
-    $("cartoonCharacterWrap").hidden = !(isAnim || selectedStyle === "talking_avatar");
-    $("cartoonCharacterLabel").textContent = "Character";
-    $("cartoonStyleHint").hidden = true;
-    $("character3dHint").hidden = true;
-    const hint = $("freeEngineHint");
-    hint.hidden = false;
-    hint.textContent = selectedStyle === "realistic"
-      ? "Free: stock footage and AI images matched to each scene, with voiceover, word-by-word captions and your branding. A 40-second video takes about 2 to 3 minutes."
-      : is3d
-        ? "Free: a 3D character presents your script with lip sync and hand gestures in moving 3D scenes, with word-by-word captions. A 40-second video takes about 4 to 5 minutes."
-        : "Free: a 2D character presents your script with lip sync and gestures in moving illustrated scenes, with word-by-word captions. A 40-second video takes about 2 minutes.";
-    return;
-  }
-  $("freeEngineHint").hidden = true;
-  $("animationStyleSelect").closest("label").hidden = false;
-  const isCartoon = isAnim && style === "cartoon_character";
-  const is3d = isAnim && style === "character_3d";
-  $("animatedOptions").hidden = !isAnim;
-  $("cartoonCharacterWrap").hidden = !(isCartoon || is3d);
-  $("cartoonCharacterLabel").textContent = is3d ? "Presenter" : "Cartoon character";
-  $("cartoonStyleHint").hidden = !isCartoon;
-  $("character3dHint").hidden = !is3d;
-  // The 3D presenter talks, so it always needs a voice.
-  if (is3d && $("voiceoverSelect").value === "none") $("voiceoverSelect").value = "en";
-}
-
-function is3dPresenter() {
-  return !freeMode && selectedStyle === "animated" && $("animationStyleSelect").value === "character_3d";
+  const engine = isAnim || freeMode;
+  const showCharacter = (isAnim && style !== "anim_realistic") || (freeMode && selectedStyle === "talking_avatar");
+  $("animatedOptions").hidden = !(isAnim || showCharacter);
+  $("animationStyleSelect").closest("label").hidden = !isAnim;
+  $("cartoonCharacterWrap").hidden = !showCharacter;
+  $("cartoonCharacterLabel").textContent = "Character";
+  $("cartoonStyleHint").hidden = true;
+  $("character3dHint").hidden = true;
+  const hint = $("freeEngineHint");
+  hint.hidden = !engine;
+  if (!engine) return;
+  const realistic = selectedStyle === "realistic" || (isAnim && style === "anim_realistic");
+  const is3d = selectedStyle === "talking_avatar" || (isAnim && style === "anim_3d");
+  hint.textContent = realistic
+    ? "Free: stock footage and AI images matched to each scene, with voiceover, word-by-word captions and your branding. A 40-second video takes about 2 to 3 minutes."
+    : is3d
+      ? "Free: a 3D character presents your script with hand gestures in moving 3D scenes, with camera moves, word-by-word captions and your branding. A 40-second video takes about 4 to 5 minutes."
+      : "Free: a 2D character presents your script with gestures in illustrated scenes, with camera moves, word-by-word captions and your branding. A 40-second video takes about 2 minutes.";
 }
 
 function resolvedDurationValue() {
@@ -735,9 +718,7 @@ function defaultRealisticModel() {
 
 /** Which kind of cost the current video carries: fal.ai (estimate API), OpenAI scenes, or free. */
 function videoCostKind() {
-  if (freeMode) return "free";
-  if (is3dPresenter()) return "character3d";
-  if (selectedStyle === "animated") return "free";
+  if (freeMode || selectedStyle === "animated") return "free"; // the video engine never charges
   if (falVideoReady) return "fal";
   if (selectedStyle === "realistic" && openaiVideoReady) return "openai";
   return "free"; // Pixabay stock footage has no API cost
@@ -784,35 +765,6 @@ function finishEstimate(seq, ok, text) {
 
 async function runEstimate(seq, kind) {
   const requested = resolvedDurationValue();
-  if (kind === "character3d") {
-    let resp = null, d = {};
-    try {
-      resp = await fetch("/api/video/character-estimate", {
-        method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          character: $("cartoonCharacterSelect").value || "auto",
-          presenter_age: $("presenterAgeSelect").value || "auto",
-          voice_gender: $("voiceGenderSelect").value || "auto",
-          aspect_ratio: $("aspectSelect").value,
-        }),
-      });
-      d = await readJson(resp);
-    } catch (_) {
-      finishEstimate(seq, false, "Couldn't check the cost estimate because the server can't be reached. Check your connection, then change a setting to try again.");
-      return;
-    }
-    if (!resp.ok || !d.ok) {
-      finishEstimate(seq, false, `Couldn't check the cost estimate: ${apiError(resp, d, "the server didn't return one")}. Change a setting to try again.`);
-      return;
-    }
-    const total = Number(d.total_usd || 0);
-    const oneTime = Number(d.one_time_usd || 0);
-    const text = oneTime > 0
-      ? `Estimated cost: about $${total.toFixed(2)}. That includes $${oneTime.toFixed(2)} once for ${d.pack_ready ? "your brand's 3D sets" : (d.sets_ready ? "this presenter" : "this presenter and your brand's 3D sets")}; later videos reuse them and cost about $${Number(d.per_video_usd).toFixed(2)} (script and voice).`
-      : `Estimated cost: about $${total.toFixed(2)} for the script and voice. The presenter and your brand's 3D sets are already made, and the video is rendered on this server.`;
-    finishEstimate(seq, true, text);
-    return;
-  }
   if (kind === "openai") {
     const secs = requested === null ? 60 : Math.max(5, Math.min(60, Math.round(requested)));
     let usdNum = OPENAI_VIDEO_USD_PER_SECOND * secs;
@@ -1229,7 +1181,7 @@ async function fetchPlan(applyDuration) {
         prompt,
         target_platform: selectedPlatform,
         video_mode: selectedStyle,
-        animation_style: selectedStyle === "animated" ? ($("animationStyleSelect").value || "brand_intro") : "brand_intro",
+        animation_style: selectedStyle === "animated" ? ($("animationStyleSelect").value || "anim_2d") : "anim_2d",
         duration: applyDuration || customDurationInvalid() ? null : resolvedDurationValue(),
         aspect_ratio: $("aspectSelect").value,
         language: $("languageSelect").value,
@@ -1352,14 +1304,14 @@ async function submitVideoJob() {
   const needsExtend = useFal && !isPresenter && !isMultiScene
     && (durVal === null || !(falModel.durations || []).includes(durVal));
   const payload = {
-    provider: freeMode ? "free_engine" : (useFal ? "fal" : (isAnim ? "local_animated" : (useOpenAI ? "openai_video" : "stock"))),
+    provider: (freeMode || isAnim) ? "free_engine" : (useFal ? "fal" : (useOpenAI ? "openai_video" : "stock")),
     video_mode: isAnim ? "animated" : "realistic",
     target_platform: selectedPlatform,
     auto_compose: true,
     duration_mode: durMode,
     hybrid_extend: needsExtend,
     multi_scene: isMultiScene, // scene count is derived server-side from the length (same as the estimate)
-    model: freeMode ? "free/scene-video-v1" : (useFal ? falModel.id : (isAnim ? "animated/motion-graphics-v1" : (useOpenAI ? "openai/ai-scene-video-v1" : "stock/realistic-v1"))),
+    model: (freeMode || isAnim) ? "free/scene-video-v1" : (useFal ? falModel.id : (useOpenAI ? "openai/ai-scene-video-v1" : "stock/realistic-v1")),
     generation_mode: freeMode
       ? (selectedStyle === "talking_avatar" ? "talking_avatar" : (isAnim ? "animated" : "text_to_video"))
       : (useFal ? falMode : (isAnim ? "animated" : "text_to_video")),
@@ -1368,7 +1320,7 @@ async function submitVideoJob() {
     aspect_ratio: $("aspectSelect").value,
     resolution: useFal ? falRes : "720P",
     cost_approved: needsApproval ? $("costApproveCheck").checked : true,
-    animation_style: isAnim ? ($("animationStyleSelect").value || "brand_intro") : "brand_intro",
+    animation_style: isAnim ? ($("animationStyleSelect").value || "anim_2d") : "anim_2d",
     cartoon_character: $("cartoonCharacterSelect").value || "auto",
     voiceover_language: $("voiceoverSelect").value,
     voiceover_provider: "auto",
@@ -1412,8 +1364,6 @@ $("styleCardRealistic").addEventListener("click", () => selectStyle("realistic")
 $("styleCardAvatar").addEventListener("click", () => selectStyle("talking_avatar"));
 $("styleCardAnimated").addEventListener("click", () => selectStyle("animated"));
 $("animationStyleSelect").addEventListener("change", () => { syncAnimatedOptions(); refreshEstimate(); });
-["cartoonCharacterSelect", "presenterAgeSelect", "voiceGenderSelect"].forEach(id =>
-  $(id).addEventListener("change", () => { if (is3dPresenter()) refreshEstimate(); }));
 
 $("durationSelect").addEventListener("change", async () => {
   const v = $("durationSelect").value;

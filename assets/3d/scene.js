@@ -517,7 +517,13 @@ function placeCamera(perf, t) {
   const dur = Math.max(0.5, perf.end - perf.start);
   const p = smooth((t - perf.start) / dur);
   const portrait = cfg.portrait;
-  const dist = sh.dist * (portrait ? 1.0 : 0.82) * lerp(1.0, 0.9, p);
+  // Key-moment camera moves on top of the slow push-in: the opening shot settles in from further back, the
+  // camera punches in as the invoice prints, and the call to action opens with a pull-back reveal.
+  let punch = 1.0;
+  if (perf.index === 0) punch *= lerp(1.14, 1.0, smooth((t - perf.start) / 1.1));
+  if (perf.prop === "invoice" && perf.propT > 0) punch *= lerp(1.0, 0.9, smooth((t - perf.propT) / 0.8));
+  if (perf.kind === "cta") punch *= lerp(0.9, 1.0, smooth((t - perf.start) / 1.2));
+  const dist = sh.dist * (portrait ? 1.0 : 0.82) * lerp(1.0, 0.9, p) * punch;
   const ang = ANGLES[perf.index % ANGLES.length] + (p - 0.5) * sh.sweep * 2;
   // Portrait: the title sits on top and captions at the bottom, so aim slightly above the subject.
   const tgtY = sh.tgtY + (portrait ? 0.12 : 0.0);
