@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import os
@@ -20,6 +21,7 @@ from video.providers.base import (
     ProviderJobResult,
     ProviderJobStatus,
     ProviderJobSubmission,
+    TalkingAvatarRequest,
     TextToVideoRequest,
     VideoAuthError,
     VideoProviderError,
@@ -33,9 +35,20 @@ logger = logging.getLogger("postroom.video.fal")
 H3_T2V_MODEL = "minimax/h3-max-turbo/text-to-video"
 H3_I2V_MODEL = "minimax/h3-max-turbo/image-to-video"
 HAILUO02_I2V_MODEL = "fal-ai/minimax/hailuo-02/standard/image-to-video"
+LTX_T2V_MODEL = "fal-ai/ltx-video"
+KLING_AVATAR_MODEL = "fal-ai/kling-video/ai-avatar/v2/standard"
+KLING_AVATAR_PRO_MODEL = "fal-ai/kling-video/ai-avatar/v2/pro"
+# MiniMax H3 Max Lip Sync: photo + audio -> talking presenter. Renders in ~20 s (Kling: ~3-4 min).
+# Inputs: image_url, audio_url (>= 5 s), resolution. No prompt; output length == audio length.
+H3_LIPSYNC_MODEL = "minimax/h3-max/lip-sync/image-to-video"
+H3_LIPSYNC_MIN_AUDIO_SECONDS = 5.0
+TALKING_AVATAR_MODELS = (H3_LIPSYNC_MODEL, KLING_AVATAR_MODEL, KLING_AVATAR_PRO_MODEL)
+# Models whose output is exactly as long as the audio (no 5/10/15 s duration buckets).
+AUDIO_LENGTH_AVATAR_MODELS = (H3_LIPSYNC_MODEL,)
 
 FAL_STORAGE_DELETE_URL = "https://rest.fal.ai/storage/files/delete"
 MAX_IMAGE_UPLOAD_BYTES = 20 * 1024 * 1024  # 20 MB per Hailuo-02 / fal media limits
+MAX_INLINE_AUDIO_BYTES = 1024 * 1024  # ~60 s of 128 kbps MP3; larger audio goes through fal storage
 ALLOWED_IMAGE_CONTENT_TYPES = {
     "image/jpeg",
     "image/jpg",
@@ -84,6 +97,59 @@ CAPABILITIES: dict[str, ProviderCapabilities] = {
         supported_aspect_ratios=(),
         inherits_image_aspect_ratio=True,
         supports_end_image=True,
+        supports_cancel=True,
+    ),
+    LTX_T2V_MODEL: ProviderCapabilities(
+        provider="fal",
+        model=LTX_T2V_MODEL,
+        mode="text_to_video",
+        supported_durations=(5,),
+        default_duration=5,
+        supported_resolutions=("480P", "720P"),
+        default_resolution="720P",
+        supported_aspect_ratios=("16:9", "9:16", "1:1"),
+        inherits_image_aspect_ratio=False,
+        supports_end_image=False,
+        supports_cancel=True,
+    ),
+    KLING_AVATAR_MODEL: ProviderCapabilities(
+        provider="fal",
+        model=KLING_AVATAR_MODEL,
+        mode="talking_avatar",
+        supported_durations=(5, 10, 15),
+        default_duration=5,
+        supported_resolutions=("720P",),
+        default_resolution="720P",
+        supported_aspect_ratios=("16:9", "9:16", "1:1"),
+        inherits_image_aspect_ratio=True,
+        supports_end_image=False,
+        supports_cancel=True,
+    ),
+    H3_LIPSYNC_MODEL: ProviderCapabilities(
+        provider="fal",
+        model=H3_LIPSYNC_MODEL,
+        mode="talking_avatar",
+        # Output length == audio length (billed per second), so any whole-second length is valid.
+        supported_durations=tuple(range(5, 61)),
+        default_duration=5,
+        supported_resolutions=("480P", "768P", "1080P"),
+        default_resolution="768P",
+        supported_aspect_ratios=("16:9", "9:16", "1:1"),
+        inherits_image_aspect_ratio=True,
+        supports_end_image=False,
+        supports_cancel=True,
+    ),
+    KLING_AVATAR_PRO_MODEL: ProviderCapabilities(
+        provider="fal",
+        model=KLING_AVATAR_PRO_MODEL,
+        mode="talking_avatar",
+        supported_durations=(5, 10, 15),
+        default_duration=5,
+        supported_resolutions=("720P",),
+        default_resolution="720P",
+        supported_aspect_ratios=("16:9", "9:16", "1:1"),
+        inherits_image_aspect_ratio=True,
+        supports_end_image=False,
         supports_cancel=True,
     ),
 }
@@ -312,17 +378,74 @@ class FalVideoProvider:
             payload["end_image_url"] = req.end_image_url
         return payload
 
-    def _upload_image_bytes(self, data: bytes, content_type: str) -> str:
+    def build_ltx_t2v_payload(self, req: TextToVideoRequest) -> dict[str, Any]:
+        caps = self.get_capabilities(LTX_T2V_MODEL)
+        prompt = _validate_prompt(req.prompt, caps.max_prompt_length)
+        duration = req.duration if req.duration is not None else caps.default_duration
+        if duration not in caps.supported_durations:
+            raise VideoValidationError(
+                f"Unsupported duration {duration}s for {LTX_T2V_MODEL}. Allowed: {caps.supported_durations}"
+            )
+        resolution = _normalize_resolution(
+            req.resolution, caps.supported_resolutions, caps.default_resolution
+        )
+        aspect = (req.aspect_ratio or "16:9").strip()
+        if aspect not in caps.supported_aspect_ratios:
+            raise VideoValidationError(
+                f"Unsupported aspect ratio '{aspect}' for {LTX_T2V_MODEL}. "
+                f"Allowed: {', '.join(caps.supported_aspect_ratios)}"
+            )
+        payload: dict[str, Any] = {
+            "prompt": prompt,
+            "aspect_ratio": aspect,
+            "num_frames": 121,
+            "frame_rate": 24,
+            "resolution": resolution.lower(),
+            "expand_prompt": bool(req.prompt_enhance),
+        }
+        if req.seed is not None:
+            payload["seed"] = int(req.seed)
+        return payload
+
+    def build_kling_avatar_payload(
+        self,
+        req: TalkingAvatarRequest,
+        image_url: str,
+        audio_url: str,
+    ) -> dict[str, Any]:
+        caps = self.get_capabilities(req.model if req.model in TALKING_AVATAR_MODELS else KLING_AVATAR_MODEL)
+        if req.model == H3_LIPSYNC_MODEL:
+            wanted = (req.resolution or "").strip().upper()
+            res = wanted if wanted in caps.supported_resolutions else caps.default_resolution
+            # enable_transcription (default on) guides mouth shapes from the words; leave it on for speech.
+            return {"image_url": image_url, "audio_url": audio_url, "resolution": res}
+        prompt = _validate_prompt(req.prompt, caps.max_prompt_length)
+        return {
+            "image_url": image_url,
+            "audio_url": audio_url,
+            "prompt": prompt,
+        }
+
+    def _upload_bytes(self, data: bytes, content_type: str) -> str:
         key = self._require_api_key()
         sdk = self._sdk()
         os.environ.setdefault("FAL_KEY", key)
-        lifecycle = {
-            "expiration_duration_seconds": _lifecycle_ttl_seconds(),
-            "initial_acl": {"default": "allow"},
-        }
+        lifecycle: Any = None
+        try:
+            from fal_client.client import StorageACL, StorageSettings  # type: ignore[import-not-found]
+
+            lifecycle = StorageSettings(
+                expires_in=_lifecycle_ttl_seconds(),
+                initial_acl=StorageACL(default="allow"),
+            )
+        except Exception:  # noqa: BLE001
+            lifecycle = None
         try:
             try:
-                url = sdk.upload(data, content_type=content_type, lifecycle=lifecycle)
+                if lifecycle is not None:
+                    url = sdk.upload(data, content_type=content_type, lifecycle=lifecycle)
+                else:
+                    url = sdk.upload(data, content_type=content_type)
             except TypeError:
                 url = sdk.upload(data, content_type=content_type)
         except Exception as exc:  # noqa: BLE001
@@ -330,6 +453,15 @@ class FalVideoProvider:
         if not isinstance(url, str) or not url.startswith("http"):
             raise VideoProviderError("fal.ai upload did not return a valid URL.")
         return url
+
+    def upload_media(self, data: bytes, content_type: str) -> str:
+        """Upload once, reuse the URL across several requests (e.g. one portrait for N avatar chunks)."""
+        if content_type.startswith("image/") and len(data) > MAX_IMAGE_UPLOAD_BYTES:
+            raise VideoValidationError("Image exceeds 20 MB upload limit.")
+        return self._upload_bytes(data, content_type)
+
+    def _upload_image_bytes(self, data: bytes, content_type: str) -> str:
+        return self._upload_bytes(data, content_type)
 
     def _submit_queue(self, model: str, payload: dict[str, Any]) -> str:
         key = self._require_api_key()
@@ -348,13 +480,20 @@ class FalVideoProvider:
         return str(request_id)
 
     def submit_text_to_video(self, req: TextToVideoRequest) -> ProviderJobSubmission:
-        if req.model != H3_T2V_MODEL:
+        if req.model == H3_T2V_MODEL:
+            payload = self.build_h3_t2v_payload(req)
+            dur_val = int(payload["duration"])
+            res_val = str(payload["resolution"])
+        elif req.model == LTX_T2V_MODEL:
+            payload = self.build_ltx_t2v_payload(req)
+            dur_val = 5
+            res_val = _normalize_resolution(req.resolution, ("480P", "720P"), "720P")
+        else:
             raise VideoValidationError(f"Model '{req.model}' does not support text-to-video.")
-        payload = self.build_h3_t2v_payload(req)
         estimate = self.estimate_cost(
             req.model,
-            resolution=payload["resolution"],
-            duration=int(payload["duration"]),
+            resolution=res_val,
+            duration=dur_val,
             max_spend_usd=req.max_spend_usd,
         )
         validate_spend_limit(estimate, approved=req.approved)
@@ -366,6 +505,57 @@ class FalVideoProvider:
             request_id=request_id,
             status="queued",
             estimated_cost=estimate,
+        )
+
+    def submit_talking_avatar(self, req: TalkingAvatarRequest) -> ProviderJobSubmission:
+        if req.model not in TALKING_AVATAR_MODELS:
+            raise VideoValidationError(f"Model '{req.model}' does not support talking_avatar.")
+        if not req.image_url and not req.image_bytes:
+            raise VideoValidationError("Talking avatar requires a character image.")
+        if not req.audio_url and not req.audio_bytes:
+            raise VideoValidationError("Talking avatar requires voiceover audio.")
+        if req.image_bytes is not None and len(req.image_bytes) > MAX_IMAGE_UPLOAD_BYTES:
+            raise VideoValidationError("Character image exceeds 20 MB upload limit.")
+
+        caps = self.get_capabilities(req.model)
+        dur = req.duration if req.duration is not None else caps.default_duration
+        wanted = (req.resolution or "").strip().upper()
+        # Avatar models each support different tiers; fall back to the model default instead of failing a job.
+        res = wanted if wanted in caps.supported_resolutions else caps.default_resolution
+        estimate = self.estimate_cost(
+            req.model,
+            resolution=res,
+            duration=dur,
+            max_spend_usd=req.max_spend_usd,
+        )
+        # Validate approval & spend limit BEFORE uploading any media to fal CDN.
+        validate_spend_limit(estimate, approved=req.approved)
+
+        uploaded_urls: list[str] = []
+        image_url = req.image_url
+        if not image_url and req.image_bytes is not None:
+            image_url = self._upload_bytes(req.image_bytes, req.image_content_type)
+            uploaded_urls.append(image_url)
+        audio_url = req.audio_url
+        if not audio_url and req.audio_bytes is not None:
+            if len(req.audio_bytes) <= MAX_INLINE_AUDIO_BYTES:
+                # Inline the (small MP3) voiceover: a fal storage upload costs 3-6 s of latency regardless of size.
+                audio_url = f"data:{req.audio_content_type};base64," + base64.b64encode(req.audio_bytes).decode("ascii")
+            else:
+                audio_url = self._upload_bytes(req.audio_bytes, req.audio_content_type)
+                uploaded_urls.append(audio_url)
+        assert image_url is not None and audio_url is not None
+
+        payload = self.build_kling_avatar_payload(req, image_url, audio_url)
+        request_id = self._submit_queue(req.model, payload)
+        logger.info("Submitted fal talking_avatar job model=%s request_id=%s", req.model, request_id)
+        return ProviderJobSubmission(
+            provider=self.name,
+            model=req.model,
+            request_id=request_id,
+            status="queued",
+            estimated_cost=estimate,
+            uploaded_input_urls=tuple(uploaded_urls),
         )
 
     def submit_image_to_video(self, req: ImageToVideoRequest) -> ProviderJobSubmission:
@@ -556,7 +746,7 @@ class FalVideoProvider:
                                 "Authorization": f"Key {key}",
                                 "Content-Type": "application/json",
                             },
-                            json={"url": url},
+                            json={"file_url": url},
                         )
                         if 200 <= resp.status_code < 300:
                             confirmed = True

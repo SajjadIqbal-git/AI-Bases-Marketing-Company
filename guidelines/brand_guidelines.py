@@ -71,12 +71,27 @@ def resolve_brand_guidelines(company: dict[str, Any] | None) -> BrandGuidelines:
     if not company:
         return BLUELEDGER_BRAND
 
+    import re
+    from urllib.parse import urlsplit
+
     name = str(company.get("company_name") or "").strip()
     website = str(company.get("website") or "").strip()
     haystack = f"{name} {website}".lower()
 
+    # Exact matching only. Substring matching gave ANY company whose name merely contained an alias
+    # (e.g. "Not BlueLedger Ltd", "blueledgerx.com") another client's logo, colours and identity.
+    norm_name = re.sub(r"[^a-z0-9]+", " ", name.lower()).strip()
+    host = ""
+    if website:
+        try:
+            host = (urlsplit(website if "://" in website else f"https://{website}").hostname or "").lower()
+        except ValueError:
+            host = ""
+        host = host[4:] if host.startswith("www.") else host
     for brand in REGISTERED_BRANDS:
-        if any(alias in haystack for alias in brand.aliases):
+        brand_host = (urlsplit(brand.website).hostname or "").lower().removeprefix("www.")
+        name_keys = {re.sub(r"[^a-z0-9]+", " ", a.lower()).strip() for a in (brand.official_name, *brand.aliases)}
+        if (host and brand_host and host == brand_host) or (norm_name and norm_name in name_keys):
             return brand
 
     colors_raw = str(company.get("brand_colors") or "").strip()
@@ -85,12 +100,13 @@ def resolve_brand_guidelines(company: dict[str, Any] | None) -> BrandGuidelines:
         "Corporate Blue",
         "White",
     )
-    saudi_hint = any(
-        token in haystack or token in str(company.get("audience") or "").lower()
-        for token in (".sa", "saudi", "riyadh", "jeddah", "ksa")
+    audience = str(company.get("audience") or "").lower()
+    saudi_hint = bool(
+        host.endswith(".sa")
+        or re.search(r"\b(saudi|riyadh|jeddah|dammam|ksa|السعودية|الرياض|جدة)\b", f"{haystack} {audience}")
     )
     return BrandGuidelines(
-        slug=name.lower().replace(" ", "-") or "client",
+        slug=re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:60] or "client",
         official_name=name or "Client Company",
         website=website,
         industry=str(company.get("what_they_do") or "Professional Services")[:160],

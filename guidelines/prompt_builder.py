@@ -130,6 +130,11 @@ def build_image_prompt(
         w in combined_text.lower()
         for w in ("saudi", "riyadh", "kafd", "jeddah", "ksa", "vision 2030", "zatca", "socpa", "السعودية", "الرياض")
     )
+    # Saudi attire rules only apply to Saudi-market content. Previously these flags stayed True for
+    # non-Saudi companies while the matching instructions were never added, so validate_prompt()
+    # rejected every people-based image ("Missing mandatory Saudi ... attire instruction").
+    has_saudi_female = has_saudi_female and saudi_market
+    has_saudi_male = has_saudi_male and saudi_market
     has_saudi_env = saudi_market and (
         has_people
         or style.key in ("business_architecture", "corporate_photography", "corporate_event", "editorial_design")

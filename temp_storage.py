@@ -212,19 +212,27 @@ async def run_cleanup_once(storage: TempImageStorage | None = None) -> dict[str,
     active_storage = storage or get_storage()
     now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
     retries_limit = max_delete_retries()
-    expired_rows = db.list_expired_image_drafts(now_iso, max_retries=retries_limit)
+    # All DB work runs in a thread: this loop lives on the web server's event loop and SQLite calls
+    # (busy_timeout up to 30s) would otherwise freeze every request.
+    expired_rows = await asyncio.to_thread(db.list_expired_image_drafts, now_iso, max_retries=retries_limit)
 
     deleted_count = 0
     failed_count = 0
     for row in expired_rows:
         draft_id = int(row["id"])
         company_id = int(row["company_id"])
-        key = (row.get("image_key") or "").strip()
-        legacy_path = (row.get("image_path") or "").strip()
+        raw_key = row.get("image_key") or ""
+        raw_path = row.get("image_path") or ""
+        key = raw_key.strip()
+        legacy_path = raw_path.strip()
 
-        # Mark EXPIRED before attempting deletion (safe because PUBLISHING is excluded by query)
+        # Atomic re-check: skip if a publish claimed it, or the user regenerated the image, after the query.
         if row.get("image_status") != STATUS_EXPIRED:
-            db.update_draft(draft_id, company_id, image_status=STATUS_EXPIRED)
+            claimed = await asyncio.to_thread(
+                db.claim_image_for_expiry, draft_id, company_id, raw_key, raw_path, now_iso
+            )
+            if not claimed:
+                continue
 
         try:
             if key:
@@ -238,17 +246,17 @@ async def run_cleanup_once(storage: TempImageStorage | None = None) -> dict[str,
                 ok = True
 
             if ok:
-                db.mark_image_deleted(draft_id, company_id)
+                await asyncio.to_thread(db.mark_image_deleted, draft_id, company_id)
                 deleted_count += 1
             else:
-                db.record_image_delete_failure(draft_id, company_id)
+                await asyncio.to_thread(db.record_image_delete_failure, draft_id, company_id)
                 failed_count += 1
         except Exception as exc:  # noqa: BLE001
             logger.warning("Image cleanup retry needed for draft %s: %s", draft_id, exc)
-            db.record_image_delete_failure(draft_id, company_id)
+            await asyncio.to_thread(db.record_image_delete_failure, draft_id, company_id)
             failed_count += 1
 
-    active_keys = db.list_active_image_keys()
+    active_keys = await asyncio.to_thread(db.list_active_image_keys)
     orphans_removed = await asyncio.to_thread(
         active_storage.sweep_orphans,
         active_keys,

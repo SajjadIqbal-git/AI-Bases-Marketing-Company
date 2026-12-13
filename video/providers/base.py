@@ -101,6 +101,22 @@ class ImageToVideoRequest:
 
 
 @dataclass(frozen=True)
+class TalkingAvatarRequest:
+    model: str
+    prompt: str
+    image_bytes: bytes | None = None
+    image_content_type: str = "image/png"
+    image_url: str | None = None
+    audio_bytes: bytes | None = None
+    audio_content_type: str = "audio/wav"
+    audio_url: str | None = None
+    duration: int | None = None
+    resolution: str | None = None
+    approved: bool = False
+    max_spend_usd: float | None = None
+
+
+@dataclass(frozen=True)
 class ProviderJobSubmission:
     provider: str
     model: str

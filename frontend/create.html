@@ -1,0 +1,1540 @@
+{% extends "base.html" %}
+{% from "_icons.html" import platform_icon, ui_icon %}
+{% block body %}
+{% include "nav.html" %}
+<main class="page-wrap">
+  <header class="page-head">
+    <div>
+      <h1>Create Your AI Content</h1>
+      <p class="lede">Pick a channel, describe the idea, and review the result before anything is published.</p>
+    </div>
+  </header>
+
+  <div id="testModeBanner" class="notice" role="status" hidden>
+    {{ ui_icon("info", 20) }}
+    <p><strong>Test mode is on.</strong> Videos are made from free sample footage, and no AI credits are charged.</p>
+  </div>
+
+  <!-- Step 1: channel and format. Platforms come from the platform registry (video/platforms.py) -->
+  <section class="channel-step" aria-labelledby="channelStepTitle">
+    <div class="channel-head">
+      <p class="step-title" id="channelStepTitle"><span class="step-num">1</span>Choose a channel</p>
+      <!-- Format switch: only shown for platforms that support more than one format (LinkedIn) -->
+      <div class="format-switch" id="formatSwitch" role="radiogroup" aria-label="Post format" hidden>
+        <button type="button" role="radio" aria-checked="true" data-format="image">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>
+          Image post
+        </button>
+        <button type="button" role="radio" aria-checked="false" data-format="video">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="2" y="5" width="14" height="14" rx="2"/><path d="m22 8-6 4 6 4V8z"/></svg>
+          Video post
+        </button>
+      </div>
+    </div>
+    <div class="platform-grid channel-bar" id="platformCards" role="radiogroup" aria-label="Choose a social media platform">
+      {% for p in content_platforms %}
+      <button type="button" class="platform-card" role="radio" aria-checked="false" data-platform="{{ p.key }}" title="{{ p.aspect_hint }}">
+        {{ platform_icon(p.key) }}
+        <span class="channel-text">
+          <strong>{{ p.display_name }}</strong>
+          <span class="channel-format">{{ "Image or video" if p.formats|length > 1 else "Video" }}</span>
+        </span>
+      </button>
+      {% endfor %}
+    </div>
+  </section>
+
+  <!-- LINKEDIN IMAGE WORKSPACE -->
+  <section id="linkedinWorkspace" class="studio" aria-label="LinkedIn image post">
+    <section class="compose">
+      <div class="workspace-head">
+        <h2>LinkedIn image post</h2>
+        <p class="hint">Uses {{ company.company_name }}'s brand colours, logo and Saudi business context automatically.</p>
+      </div>
+      {% include "flash.html" %}
+      <form method="post" action="/studio/generate" class="generate" id="imagePostForm" data-busy-label="Generating…">
+        <input type="hidden" name="provider" value="openai">
+        <input type="hidden" name="model_openai" value="{{ openai_models[0] if openai_models else '' }}">
+        <input type="hidden" name="visual_style" value="auto">
+        <div class="step-card">
+          <p class="step-title"><span class="step-num">2</span>Describe the post</p>
+          <label>Post idea <span>Optional. Leave blank to write from your company profile.</span>
+            <textarea name="brief" rows="4" placeholder="e.g. Our Q4 ZATCA e-invoicing readiness review for Riyadh CFOs"></textarea>
+          </label>
+        </div>
+        <div class="step-card">
+          <p class="step-title"><span class="step-num">3</span>Language and format</p>
+          <div class="video-grid">
+            <label>Language
+              <select name="content_language">
+                <option value="en" selected>English</option>
+                <option value="ar">Arabic</option>
+                <option value="both">English and Arabic</option>
+              </select>
+            </label>
+            <label>Image format
+              <select name="image_format">
+                {% for fmt in linkedin_formats %}
+                <option value="{{ fmt.key }}">{{ fmt.label }}</option>
+                {% endfor %}
+              </select>
+            </label>
+            <label class="span-2">Publish to
+              <select name="linkedin_destination">
+                <option value="personal" selected>Personal profile{% if linkedin and linkedin.display_name %} ({{ linkedin.display_name }}){% endif %}</option>
+                <option value="company" disabled>Company page (needs organization access)</option>
+              </select>
+            </label>
+          </div>
+        </div>
+        <div class="step-card review-card">
+          <p class="step-title"><span class="step-num">4</span>Generate and review</p>
+          <p class="hint step-lede">Postroom writes the caption and designs the image. You can edit the caption and approve it before anything is published.</p>
+          <button type="submit" class="primary" id="generatePostBtn">Generate post</button>
+          <p class="hint busy-hint" role="status" style="margin:0.75rem 0 0" hidden>Writing the caption and designing the image. This usually takes under a minute, so keep this page open.</p>
+          <p class="hint step-foot">
+            {% if linkedin %}
+            Posting as <strong>{{ linkedin.display_name or "LinkedIn" }}</strong>.
+            {% elif linkedin_ready %}
+            LinkedIn isn't connected. <a href="/auth/linkedin">Connect LinkedIn</a> to publish directly, or generate and download.
+            {% else %}
+            LinkedIn sign-in isn't configured yet. You can still generate and download images.
+            {% endif %}
+          </p>
+        </div>
+      </form>
+    </section>
+
+    <section class="stage" aria-label="LinkedIn post preview">
+      {% if not draft %}
+      <article class="card">
+        <header>
+          <span class="avatar" aria-hidden="true">{{ company.company_name[:1] }}</span>
+          <div>
+            <strong>{{ company.company_name }}</strong>
+            <span>LinkedIn image post preview</span>
+          </div>
+        </header>
+        <div class="missing">{{ ui_icon("image", 28) }}<span>Your post preview appears here after you choose Generate post.</span></div>
+      </article>
+      {% else %}
+      <article class="card">
+        <header>
+          <span class="avatar" aria-hidden="true">{{ (linkedin.display_name if linkedin and linkedin.display_name else company.company_name)[:1] }}</span>
+          <div>
+            <strong>{{ linkedin.display_name if linkedin and linkedin.display_name else company.company_name }}</strong>
+            <span>LinkedIn image post</span>
+          </div>
+        </header>
+        {% if has_image %}
+        <img src="/media/{{ draft.id }}" alt="{{ draft.alt_text or 'Generated LinkedIn post image' }}">
+        {% else %}
+        <div class="missing">{% if draft.image_status == 'DELETED' %}This temporary image expired and was deleted.{% else %}The image isn't ready yet.{% endif %}</div>
+        {% endif %}
+
+        {% if draft.linkedin_post_id %}
+        <div class="publish">
+          <p class="review-kicker">Published to LinkedIn</p>
+          <p class="caption-read">{{ draft.caption }}</p>
+        </div>
+        {% elif not draft.approved %}
+        <form method="post" action="/studio/approve" class="publish" data-busy-label="Saving…">
+          <input type="hidden" name="draft_id" value="{{ draft.id }}">
+          <label class="caption-label">Caption
+            <textarea name="caption" rows="6" maxlength="3000" required>{{ draft.caption }}</textarea>
+          </label>
+          <div class="actions">
+            <button type="submit" class="primary">Approve caption</button>
+            {% if has_image %}<a href="/media/{{ draft.id }}?download=1" class="ghost">Download image</a>{% endif %}
+          </div>
+        </form>
+        {% else %}
+        <div class="publish">
+          <p class="review-kicker">Approved</p>
+          <p class="caption-read">{{ draft.caption }}</p>
+          <div class="actions">
+            <form method="post" action="/studio/publish" class="inline" data-busy-label="Publishing…">
+              <input type="hidden" name="draft_id" value="{{ draft.id }}">
+              <button type="submit" class="primary" {% if not linkedin or not has_image %}disabled{% endif %}>Publish to LinkedIn</button>
+            </form>
+            <form method="post" action="/studio/revise" class="inline" data-busy-label="Opening…">
+              <input type="hidden" name="draft_id" value="{{ draft.id }}">
+              <button type="submit" class="ghost">Edit caption</button>
+            </form>
+            {% if has_image %}<a href="/media/{{ draft.id }}?download=1" class="ghost">Download image</a>{% endif %}
+          </div>
+          {% if not linkedin %}
+          <p class="hint" style="margin-top:0.625rem"><a href="/accounts">Connect LinkedIn</a> to publish, or download the image.</p>
+          {% endif %}
+        </div>
+        {% endif %}
+
+        {% if not draft.linkedin_post_id %}
+        <form method="post" action="/studio/regenerate-image" class="publish" style="border-top:1px solid var(--line)" data-busy-label="Regenerating image…">
+          <input type="hidden" name="draft_id" value="{{ draft.id }}">
+          <input type="hidden" name="image_format" value="{{ draft.image_format or 'square' }}">
+          <input type="hidden" name="visual_style" value="{{ draft.visual_style or 'auto' }}">
+          <input type="hidden" name="image_prompt" value="{{ draft.image_prompt or '' }}">
+          <div class="actions"><button type="submit" class="ghost">Regenerate image</button></div>
+        </form>
+        {% endif %}
+      </article>
+      {% endif %}
+    </section>
+  </section>
+
+  <!-- VIDEO WORKSPACE (every platform whose registry entry supports video, LinkedIn included) -->
+  <section id="videoWorkspace" class="studio" aria-label="Video post" hidden>
+    <section class="compose">
+      <div class="workspace-head">
+        <h2 id="videoPlatformTitle">Facebook video</h2>
+        <p class="hint" id="videoPlatformSub">Script, scenes, voiceover, subtitles and music, cut to the platform's format.</p>
+      </div>
+      <div id="videoBanner" class="banner" role="status" hidden></div>
+
+      <form id="videoForm" class="generate">
+        <div class="step-card">
+          <p class="step-title"><span class="step-num">2</span>Describe the video</p>
+          <label>What is the video about? <span>Optional. Leave blank to build it from your company profile.</span>
+            <textarea id="promptInput" name="prompt" rows="4" maxlength="2000" placeholder="Product, audience and the one action viewers should take"></textarea>
+          </label>
+          <div class="actions step-tools">
+            <button type="button" id="draftPromptBtn" class="ghost">Suggest an idea</button>
+            <button type="button" id="previewPlanBtn" class="ghost">Preview scene plan</button>
+          </div>
+          <div id="aiPlanBox" class="plan-box" hidden>
+            <strong>Scene plan</strong>
+            <p id="aiPlanTrendNote" class="hint" style="margin:0.25rem 0 0.5rem"></p>
+            <div id="aiPlanScenes" class="hint"></div>
+          </div>
+        </div>
+
+        <div class="step-card">
+          <p class="step-title"><span class="step-num">3</span>Choose a style</p>
+          <div class="style-grid" id="styleCards">
+            <button type="button" class="style-card is-selected" data-style="realistic" id="styleCardRealistic" aria-pressed="true">
+              {{ ui_icon("realistic", 22) }}
+              <strong>Realistic AI Video</strong>
+              <span class="hint">Three fast, cinematic scenes with headline overlays, your logo and voiceover.</span>
+            </button>
+            <button type="button" class="style-card" data-style="talking_avatar" id="styleCardAvatar" aria-pressed="false">
+              {{ ui_icon("presenter", 22) }}
+              <strong>Talking presenter</strong>
+              <span class="hint">A presenter speaks to camera with lip sync and natural gestures. Takes 3 to 5 minutes.</span>
+              <span class="hint style-card-reason" id="avatarDisabledReason" hidden>Not available on this server yet.</span>
+            </button>
+            <button type="button" class="style-card" data-style="animated" id="styleCardAnimated" aria-pressed="false">
+              {{ ui_icon("animated", 22) }}
+              <strong>Animated Video</strong>
+              <span class="hint">Branded motion graphics, a cartoon presenter, or a realistic 3D presenter who talks with lip sync.</span>
+            </button>
+          </div>
+          <div class="video-grid" id="animatedOptions" hidden style="margin-top:0.875rem">
+            <label>Animation style
+              <select id="animationStyleSelect">
+                <option value="brand_intro" selected>Logo &amp; Brand Introduction</option>
+                <option value="promo">Product &amp; Service Promo</option>
+                <option value="explainer">Explainer Multi-Scene</option>
+                <option value="typography">Business Kinetic Typography</option>
+                <option value="cartoon_character">Cartoon character (anime style)</option>
+                <option value="character_3d">3D presenter (realistic, lip-synced)</option>
+              </select>
+            </label>
+            <label id="cartoonCharacterWrap" hidden><span id="cartoonCharacterLabel">Cartoon character</span>
+              <select id="cartoonCharacterSelect">
+                <option value="auto" selected>Auto (match the voiceover)</option>
+                <option value="male">Saudi professional man (thobe &amp; shemagh)</option>
+                <option value="female">Saudi professional woman (abaya &amp; hijab)</option>
+              </select>
+            </label>
+          </div>
+          <p id="cartoonStyleHint" class="hint" style="margin:0.5rem 0 0" hidden>An anime-style presenter speaks your voiceover with lip sync, waves, points at the on-screen text and gestures, in front of a moving illustrated Riyadh office. Rendered on this server at no cost.</p>
+          <p id="character3dHint" class="hint" style="margin:0.5rem 0 0" hidden>A realistic 3D presenter narrates your script with hand gestures: a wave to open, a raised hand for each key point as it appears, and a welcome at the end, in your brand's 3D office. Headings, key points and captions stay beside the presenter and never cover them. When the script talks about invoices or e-invoicing, a printed ZATCA invoice with a scannable QR code appears next to the presenter. The voice is matched to the presenter's gender and age; choose the age under Voice age. A 30-second video takes about 3 minutes.</p>
+          <p id="providerStatusHint" class="hint step-foot" hidden></p>
+        </div>
+
+        <div class="step-card">
+          <p class="step-title"><span class="step-num">4</span>Length and format</p>
+          <div class="video-grid">
+            <label>Duration
+              <select id="durationSelect">
+                <option value="auto">Let AI decide</option>
+                <option value="5">5 seconds</option>
+                <option value="10">10 seconds</option>
+                <option value="15" selected>15 seconds</option>
+                <option value="20">20 seconds</option>
+                <option value="30">30 seconds</option>
+                <option value="45">45 seconds</option>
+                <option value="custom">Custom (5 to 60 seconds)</option>
+              </select>
+            </label>
+            <label id="customDurationWrap" hidden>Custom length in seconds
+              <input type="number" id="customDurationInput" min="5" max="60" value="25">
+            </label>
+            <label>Format
+              <select id="aspectSelect">
+                <option value="9:16" selected>Portrait (9:16)</option>
+                <option value="16:9">Landscape (16:9)</option>
+                <option value="1:1">Square (1:1)</option>
+              </select>
+            </label>
+          </div>
+          <p id="durationHint" class="hint" style="margin:0.625rem 0 0">15 seconds selected.</p>
+          <p id="formatRecommendHint" class="hint" style="margin:0.25rem 0 0"></p>
+          <button type="button" id="aiDurationBtn" class="ghost" style="margin-top:0.75rem">Recommend a length</button>
+        </div>
+
+        <div class="step-card">
+          <p class="step-title"><span class="step-num">5</span>Voice, subtitles and music</p>
+          <div class="video-grid">
+            <label>Language
+              <select id="languageSelect">
+                <option value="en" selected>English</option>
+                <option value="ar">Arabic</option>
+                <option value="both">English and Arabic</option>
+              </select>
+            </label>
+            <label>Voiceover
+              <select id="voiceoverSelect">
+                <option value="none">No voiceover</option>
+                <option value="en" selected>English voiceover</option>
+                <option value="ar">Arabic voiceover</option>
+              </select>
+            </label>
+            <label>Voice gender
+              <select id="voiceGenderSelect">
+                <option value="auto" selected>Auto (match presenter or content)</option>
+                <option value="male">Male</option>
+                <option value="female">Female</option>
+              </select>
+            </label>
+            <label>Voice age
+              <select id="presenterAgeSelect">
+                <option value="auto" selected>Auto (match presenter or content)</option>
+                <option value="young">Young professional (25 to 35)</option>
+                <option value="middle">Experienced executive (40 to 50)</option>
+                <option value="senior">Senior leader (55 to 65)</option>
+              </select>
+            </label>
+            <label>Voice personality
+              <select id="voiceStyleSelect">
+                <option value="auto" selected>Auto (fit the content)</option>
+                <option value="authoritative">Authoritative</option>
+                <option value="professional">Professional</option>
+                <option value="warm">Warm</option>
+                <option value="friendly">Friendly</option>
+                <option value="energetic">Energetic</option>
+                <option value="calm">Calm</option>
+                <option value="premium">Premium</option>
+                <option value="inspiring">Inspiring</option>
+              </select>
+            </label>
+            <label>Subtitles
+              <select id="subtitlesSelect">
+                <option value="none">None</option>
+                <option value="en" selected>English</option>
+                <option value="ar">Arabic</option>
+                <option value="both">English and Arabic</option>
+              </select>
+            </label>
+            <label class="span-2">Background music
+              <select id="musicSelect">
+                <option value="none" selected>None</option>
+              </select>
+            </label>
+          </div>
+          <p class="hint step-foot">On Auto, the voice follows the presenter's gender, age and personality. Without a presenter, it is picked to suit the content, industry and platform.</p>
+          <p id="ttsStatusHint" class="hint" style="margin:0.25rem 0 0"></p>
+
+          <details class="advanced">
+            <summary>Advanced Settings</summary>
+            <div class="video-grid">
+              <label class="span-2" id="falModelWrap">AI video model
+                <select id="falModelSelect">
+                  <option value="minimax/h3-max-turbo/text-to-video" selected>Dynamic scenes (about $0.13 to $0.20 per 5 s)</option>
+                  <option value="minimax/h3-max/lip-sync/image-to-video">Talking presenter, fast (ready in about 1 minute, about $0.40 per 5 s)</option>
+                  <option value="fal-ai/kling-video/ai-avatar/v2/standard">Talking presenter, more gestures (slower, about $0.28 per 5 s)</option>
+                  <option value="fal-ai/kling-video/ai-avatar/v2/pro">Talking presenter, most realistic (about $0.58 per 5 s)</option>
+                  <option value="fal-ai/ltx-video">Low-cost test draft (about $0.02 per 5 s)</option>
+                </select>
+              </label>
+              <label id="falResWrap">Quality
+                <select id="falResSelect">
+                  <option value="480P">480p (lowest cost)</option>
+                  <option value="768P" selected>720p (balanced)</option>
+                </select>
+              </label>
+              <label>Subtitle size
+                <input type="number" id="subtitleSizeInput" min="14" max="36" value="20">
+              </label>
+              <label>Subtitle position
+                <select id="subtitlePosSelect">
+                  <option value="bottom" selected>Bottom</option>
+                  <option value="top">Top</option>
+                  <option value="center">Center</option>
+                </select>
+              </label>
+              <label>Music volume
+                <input type="number" id="musicVolumeInput" min="0.05" max="0.80" step="0.05" value="0.20">
+              </label>
+            </div>
+          </details>
+        </div>
+
+        <div class="step-card review-card">
+          <p class="step-title"><span class="step-num">6</span>Review cost and generate</p>
+          <div id="costApproveWrap" class="cost-ticket" hidden>
+            <p class="hint" id="estimateMeta" aria-live="polite">Checking the cost estimate…</p>
+            <label class="checkline">
+              <input type="checkbox" id="costApproveCheck" disabled>
+              <span>I approve the estimated cost for this video.</span>
+            </label>
+          </div>
+          <p id="freeCostNote" class="free-note" hidden>{{ ui_icon("check", 16) }}This video doesn't use paid AI credits, so no approval is needed.</p>
+          <button type="submit" id="submitVideoBtn" class="primary" disabled>Checking setup…</button>
+        </div>
+      </form>
+    </section>
+
+    <section class="stage" aria-label="Video preview">
+      <article class="card">
+        <header>
+          <span class="avatar" aria-hidden="true">{{ company.company_name[:1] }}</span>
+          <div>
+            <strong id="activeJobHeader">{{ company.company_name }}</strong>
+            <span id="activeJobPlatformLabel">Facebook video</span>
+          </div>
+        </header>
+
+        <div id="previewStage" class="monitor" data-aspect="9:16">
+          <div class="missing">Your video preview appears here.</div>
+        </div>
+
+        <div id="progressPanel" class="publish" hidden>
+          <div class="progress-head">
+            <strong>Progress</strong>
+            <p id="activeJobStatus" class="status-pill" role="status">Queued</p>
+          </div>
+          <ol class="progress-steps" id="progressSteps">
+            <li class="progress-step" data-stage="0">Understanding your idea</li>
+            <li class="progress-step" data-stage="1">Planning the scenes</li>
+            <li class="progress-step" data-stage="2">Recording the voiceover and generating footage</li>
+            <li class="progress-step" data-stage="3">Editing the cut and adding captions and music</li>
+            <li class="progress-step" data-stage="4">Finishing the video</li>
+          </ol>
+          <button type="button" id="cancelJobBtn" class="ghost" hidden>Cancel</button>
+        </div>
+
+        <div id="resultMetaPanel" class="publish" hidden>
+          <p id="activeJobInfo" class="job-facts"></p>
+          <div class="actions">
+            <a id="downloadLink" class="primary" hidden>Download MP4</a>
+            <button type="button" id="editRegenBtn" class="ghost">Change and regenerate</button>
+          </div>
+          <div class="publish-block">
+            <label class="caption-label">Caption and hashtags
+              <textarea id="publishCaption" rows="4" maxlength="3000" placeholder="Caption for this platform"></textarea>
+            </label>
+            <div id="publishStatusArea" class="hint"></div>
+            {% if linkedin_page_name %}
+            <label id="linkedinAsRow" class="caption-label" hidden>Post on LinkedIn as
+              <select id="linkedinAs">
+                <option value="linkedin_personal">Your profile</option>
+                <option value="linkedin_organization">Company Page: {{ linkedin_page_name }}</option>
+              </select>
+            </label>
+            {% endif %}
+            <div class="actions">
+              <button type="button" id="publishVideoBtn" class="primary" disabled>Publish</button>
+              <a id="connectAccountLink" href="/accounts" class="ghost" hidden>Connect account</a>
+            </div>
+            <div id="publishResults" class="hint" role="status"></div>
+          </div>
+        </div>
+      </article>
+    </section>
+  </section>
+</main>
+
+<script>
+const MODELS = {{ models | tojson }};
+const PLATFORMS = Object.fromEntries({{ content_platforms | tojson }}.map(p => [p.key, p]));
+const INITIAL_PLATFORM = {{ initial_platform | tojson }};
+const INITIAL_FORMAT = {{ initial_format | tojson }};
+const AVATAR_MODEL_IDS = ["minimax/h3-max/lip-sync/image-to-video", "fal-ai/kling-video/ai-avatar/v2/standard", "fal-ai/kling-video/ai-avatar/v2/pro"];
+const DEFAULT_SCENE_MODEL = "minimax/h3-max-turbo/text-to-video";
+const STATUS_LABELS = {
+  QUEUED: "Queued", CLAIMED: "Starting", SUBMITTING: "Starting", PROCESSING: "Generating",
+  DOWNLOADING: "Editing", COMPOSING: "Finishing", COMPLETED: "Ready", FAILED: "Failed",
+  CANCEL_REQUESTED: "Cancelling…", CANCELLED: "Cancelled", EXPIRED: "Expired",
+};
+const TERMINAL_STATUSES = ["COMPLETED", "FAILED", "CANCELLED", "EXPIRED"];
+// Which progress step is active for each status. DOWNLOADING covers editing, captions and music.
+const STAGE_FOR_STATUS = { QUEUED: 0, CLAIMED: 1, SUBMITTING: 2, PROCESSING: 2, DOWNLOADING: 3, COMPOSING: 4 };
+// Fallback for video/pricing.py "openai/ai-scene-video-v1" if /api/video/estimate is unreachable.
+const OPENAI_VIDEO_USD_PER_SECOND = 0.012;
+const RESOLUTION_LABELS = { "480P": "480p", "512P": "512p", "720P": "720p", "768P": "720p", "1080P": "1080p" };
+const POLL_MIN_MS = 2500;
+const POLL_MAX_MS = 10000;
+const QUEUE_WARN_MS = 60000;
+
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const $ = (id) => document.getElementById(id);
+
+let selectedPlatform = PLATFORMS[INITIAL_PLATFORM] ? INITIAL_PLATFORM : Object.keys(PLATFORMS)[0];
+let selectedFormat = INITIAL_FORMAT === "video" ? "video" : "image";
+let selectedStyle = "realistic";
+let selectedJobId = null;
+let platformsCache = [];
+let lastPlan = null;
+let lastAutoCaption = "";
+let openaiVideoReady = false;
+let falVideoReady = false;
+let workerOnline = true;
+let readinessLoaded = false;
+let readinessFailed = false;
+let videoSubmitting = false;
+let estimateSeq = 0;
+let estimateTimer = null;
+let estimateState = "loading"; // loading | ok | error | none
+
+function platformMeta(key) {
+  return PLATFORMS[key] || { key, display_name: key || "Video", formats: ["video"], default_aspect: "16:9", aspect_hint: "" };
+}
+
+function showBanner(msg, ok) {
+  const el = $("videoBanner");
+  el.textContent = msg;
+  el.className = ok ? "banner ok" : "banner";
+  el.hidden = false;
+}
+function hideBanner() { $("videoBanner").hidden = true; }
+
+async function readJson(resp) {
+  try { return await resp.json(); } catch (_) { return {}; }
+}
+
+/** A readable message from an API error, including FastAPI/pydantic 422 validation details. */
+function apiError(resp, data, fallback) {
+  if (data && typeof data.message === "string" && data.message) return data.message;
+  const det = data && data.detail;
+  if (typeof det === "string" && det) return det;
+  if (Array.isArray(det) && det.length) {
+    return det.map(e => {
+      const field = (e.loc || []).filter(p => p !== "body").join(" ").replace(/_/g, " ");
+      const msg = String(e.msg || "is invalid").replace(/^Value error, /, "");
+      return field ? `${field}: ${msg}` : msg;
+    }).join("; ");
+  }
+  if (resp && resp.status === 401) return "Your session has expired. Sign in again.";
+  return fallback;
+}
+
+async function withBusy(btn, busyLabel, fn) {
+  if (btn.dataset.busy === "1") return;
+  btn.dataset.busy = "1";
+  const label = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = busyLabel;
+  try { await fn(); } finally {
+    btn.dataset.busy = "";
+    btn.disabled = false;
+    btn.textContent = label;
+  }
+}
+
+/* ---------- Platform + format selection ---------- */
+function effectiveFormat(meta) {
+  if (!meta.formats.includes("image")) return "video";
+  if (!meta.formats.includes("video")) return "image";
+  return selectedFormat;
+}
+
+function applySelection() {
+  const meta = platformMeta(selectedPlatform);
+  const fmt = effectiveFormat(meta);
+
+  document.querySelectorAll("#platformCards .platform-card").forEach(btn => {
+    const on = btn.dataset.platform === selectedPlatform;
+    btn.classList.toggle("is-selected", on);
+    btn.setAttribute("aria-checked", on ? "true" : "false");
+  });
+
+  const sw = $("formatSwitch");
+  sw.hidden = meta.formats.length < 2;
+  sw.querySelectorAll("button").forEach(b => b.setAttribute("aria-checked", b.dataset.format === fmt ? "true" : "false"));
+
+  $("linkedinWorkspace").hidden = fmt !== "image";
+  $("videoWorkspace").hidden = fmt !== "video";
+
+  if (fmt === "video") {
+    $("videoPlatformTitle").textContent = `${meta.display_name} video`;
+    if (!selectedJobId) $("activeJobPlatformLabel").textContent = `${meta.display_name} video`;
+    if ($("aspectSelect").value !== meta.default_aspect) {
+      $("aspectSelect").value = meta.default_aspect;
+      refreshEstimate();
+    }
+    $("formatRecommendHint").textContent = meta.aspect_hint;
+    syncMonitorAspect();
+    syncPublishState();
+  }
+
+  const url = new URL(window.location.href);
+  url.searchParams.set("platform", selectedPlatform);
+  if (meta.formats.length > 1) url.searchParams.set("format", fmt); else url.searchParams.delete("format");
+  history.replaceState(null, "", url);
+}
+
+/** The empty preview monitor takes the shape of the chosen format (portrait, landscape or square). */
+function syncMonitorAspect() {
+  $("previewStage").dataset.aspect = $("aspectSelect").value;
+}
+
+function selectPlatform(platform) {
+  selectedPlatform = platform;
+  applySelection();
+  syncLinkedinAs();
+}
+
+// LinkedIn videos can be posted as the user's profile or, when connected, as their company Page.
+// Optional elements: only rendered when this company has connected a LinkedIn Page.
+function syncLinkedinAs() {
+  const row = document.getElementById("linkedinAsRow");
+  if (row) row.hidden = selectedPlatform !== "linkedin";
+}
+function publishTarget() {
+  const row = document.getElementById("linkedinAsRow");
+  const sel = document.getElementById("linkedinAs");
+  return (row && sel && !row.hidden && selectedPlatform === "linkedin") ? sel.value : selectedPlatform;
+}
+syncLinkedinAs();
+
+function selectFormat(fmt) {
+  selectedFormat = fmt;
+  applySelection();
+}
+
+function wireRadioGroup(container, selector, onPick, keyAttr) {
+  const items = () => Array.from(container.querySelectorAll(selector));
+  container.addEventListener("click", (e) => {
+    const btn = e.target.closest(selector);
+    if (btn) onPick(btn.dataset[keyAttr]);
+  });
+  container.addEventListener("keydown", (e) => {
+    if (!["ArrowRight", "ArrowLeft", "ArrowDown", "ArrowUp"].includes(e.key)) return;
+    const list = items();
+    const idx = list.indexOf(document.activeElement);
+    if (idx < 0) return;
+    e.preventDefault();
+    const step = (e.key === "ArrowRight" || e.key === "ArrowDown") ? 1 : -1;
+    const next = list[(idx + step + list.length) % list.length];
+    next.focus();
+    onPick(next.dataset[keyAttr]);
+  });
+}
+
+/* ---------- Video style ---------- */
+const STYLE_CARDS = { realistic: "styleCardRealistic", talking_avatar: "styleCardAvatar", animated: "styleCardAnimated" };
+
+function styleAvailable(style) {
+  const card = $(STYLE_CARDS[style] || "");
+  return Boolean(card) && !card.disabled;
+}
+
+function setStyleCardEnabled(card, enabled, reason) {
+  card.disabled = !enabled;
+  card.classList.toggle("is-disabled", !enabled);
+  card.setAttribute("aria-disabled", enabled ? "false" : "true");
+  card.title = enabled ? "" : reason;
+}
+
+function selectStyle(style) {
+  if (!styleAvailable(style)) style = styleAvailable("realistic") ? "realistic" : "animated";
+  selectedStyle = style;
+  Object.entries(STYLE_CARDS).forEach(([key, id]) => {
+    $(id).classList.toggle("is-selected", key === style);
+    $(id).setAttribute("aria-pressed", key === style ? "true" : "false");
+  });
+
+  syncAnimatedOptions();
+  const falSel = $("falModelSelect");
+  if (style === "talking_avatar") {
+    if (!AVATAR_MODEL_IDS.includes(falSel.value)) falSel.value = AVATAR_MODEL_IDS[0];
+    if ($("voiceoverSelect").value === "none" && !$("voiceoverSelect").options[1].disabled) $("voiceoverSelect").value = "en";
+  } else if (style === "realistic" && AVATAR_MODEL_IDS.includes(falSel.value)) {
+    falSel.value = DEFAULT_SCENE_MODEL;
+  }
+  refreshEstimate();
+}
+
+/** Animated style + cartoon presenter controls are only shown for the Animated card. */
+function syncAnimatedOptions() {
+  const isAnim = selectedStyle === "animated";
+  const style = $("animationStyleSelect").value;
+  const isCartoon = isAnim && style === "cartoon_character";
+  const is3d = isAnim && style === "character_3d";
+  $("animatedOptions").hidden = !isAnim;
+  $("cartoonCharacterWrap").hidden = !(isCartoon || is3d);
+  $("cartoonCharacterLabel").textContent = is3d ? "Presenter" : "Cartoon character";
+  $("cartoonStyleHint").hidden = !isCartoon;
+  $("character3dHint").hidden = !is3d;
+  // The 3D presenter talks, so it always needs a voice.
+  if (is3d && $("voiceoverSelect").value === "none") $("voiceoverSelect").value = "en";
+}
+
+function is3dPresenter() {
+  return selectedStyle === "animated" && $("animationStyleSelect").value === "character_3d";
+}
+
+function resolvedDurationValue() {
+  const v = $("durationSelect").value;
+  if (v === "auto") return null;
+  if (v === "custom") {
+    const n = Number($("customDurationInput").value);
+    return Number.isFinite(n) && $("customDurationInput").value !== "" ? n : NaN;
+  }
+  return Number(v);
+}
+
+function customDurationInvalid() {
+  if ($("durationSelect").value !== "custom") return false;
+  const n = resolvedDurationValue();
+  return !Number.isFinite(n) || n < 5 || n > 60;
+}
+
+function defaultRealisticModel() {
+  const sel = $("falModelSelect");
+  const chosenId = selectedStyle === "talking_avatar"
+    ? (AVATAR_MODEL_IDS.includes(sel.value) ? sel.value : AVATAR_MODEL_IDS[0])
+    : sel.value;
+  return MODELS.find(m => m.id === chosenId) || MODELS.find(m => m.mode === "realistic" && m.generation_mode === "text_to_video") || MODELS[0];
+}
+
+/** Which kind of cost the current video carries: fal.ai (estimate API), OpenAI scenes, or free. */
+function videoCostKind() {
+  if (is3dPresenter()) return "character3d";
+  if (selectedStyle === "animated") return "free";
+  if (falVideoReady) return "fal";
+  if (selectedStyle === "realistic" && openaiVideoReady) return "openai";
+  return "free"; // Pixabay stock footage has no API cost
+}
+
+/* ---------- Cost estimate + approval ---------- */
+// Every change that affects the price unticks the approval and re-checks the estimate.
+function refreshEstimate(delay = 0) {
+  const seq = ++estimateSeq;
+  clearTimeout(estimateTimer);
+  const chk = $("costApproveCheck");
+  const meta = $("estimateMeta");
+  chk.checked = false;
+  const kind = videoCostKind();
+  if (!readinessLoaded) { estimateState = "loading"; return; }
+  $("freeCostNote").hidden = kind !== "free";
+  if (kind === "free") {
+    estimateState = "none";
+    $("costApproveWrap").hidden = true;
+    return;
+  }
+  $("costApproveWrap").hidden = false;
+  chk.disabled = true;
+  meta.classList.remove("estimate-error");
+  if (customDurationInvalid()) {
+    estimateState = "error";
+    meta.textContent = "Enter a custom length between 5 and 60 seconds to see the cost estimate.";
+    meta.classList.add("estimate-error");
+    return;
+  }
+  estimateState = "loading";
+  meta.textContent = "Checking the cost estimate…";
+  estimateTimer = setTimeout(() => runEstimate(seq, kind), delay);
+}
+
+function finishEstimate(seq, ok, text) {
+  if (seq !== estimateSeq) return; // a newer setting change superseded this estimate
+  const meta = $("estimateMeta");
+  estimateState = ok ? "ok" : "error";
+  meta.textContent = text;
+  meta.classList.toggle("estimate-error", !ok);
+  $("costApproveCheck").disabled = !ok;
+}
+
+async function runEstimate(seq, kind) {
+  const requested = resolvedDurationValue();
+  if (kind === "character3d") {
+    let resp = null, d = {};
+    try {
+      resp = await fetch("/api/video/character-estimate", {
+        method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          character: $("cartoonCharacterSelect").value || "auto",
+          presenter_age: $("presenterAgeSelect").value || "auto",
+          voice_gender: $("voiceGenderSelect").value || "auto",
+          aspect_ratio: $("aspectSelect").value,
+        }),
+      });
+      d = await readJson(resp);
+    } catch (_) {
+      finishEstimate(seq, false, "Couldn't check the cost estimate because the server can't be reached. Check your connection, then change a setting to try again.");
+      return;
+    }
+    if (!resp.ok || !d.ok) {
+      finishEstimate(seq, false, `Couldn't check the cost estimate: ${apiError(resp, d, "the server didn't return one")}. Change a setting to try again.`);
+      return;
+    }
+    const total = Number(d.total_usd || 0);
+    const oneTime = Number(d.one_time_usd || 0);
+    const text = oneTime > 0
+      ? `Estimated cost: about $${total.toFixed(2)}. That includes $${oneTime.toFixed(2)} once for ${d.pack_ready ? "your brand's 3D sets" : (d.sets_ready ? "this presenter" : "this presenter and your brand's 3D sets")}; later videos reuse them and cost about $${Number(d.per_video_usd).toFixed(2)} (script and voice).`
+      : `Estimated cost: about $${total.toFixed(2)} for the script and voice. The presenter and your brand's 3D sets are already made, and the video is rendered on this server.`;
+    finishEstimate(seq, true, text);
+    return;
+  }
+  if (kind === "openai") {
+    const secs = requested === null ? 60 : Math.max(5, Math.min(60, Math.round(requested)));
+    let usdNum = OPENAI_VIDEO_USD_PER_SECOND * secs;
+    try {
+      const r = await fetch("/api/video/estimate", {
+        method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model: "openai/ai-scene-video-v1", duration: secs, resolution: "720P", scene_count: 1 }),
+      });
+      const d = await readJson(r);
+      if (r.ok && d && d.estimate && typeof d.estimate.estimated_total_usd === "number") usdNum = d.estimate.estimated_total_usd;
+    } catch (_) { /* keep the local rate */ }
+    if (seq !== estimateSeq) return;
+    const usd = usdNum.toFixed(2);
+    const text = requested === null
+      ? `Estimated cost: up to about $${usd} (AI-generated scenes; the AI picks the length, at most 60 seconds).`
+      : `Estimated cost: about $${usd} (${secs} seconds of AI-generated scenes with narration).`;
+    finishEstimate(seq, true, text);
+    return;
+  }
+  const m = defaultRealisticModel();
+  const requestedDur = requested || 15;
+  const isPresenter = (m.generation_mode || m.mode) === "talking_avatar";
+  const isMulti = !isPresenter && requestedDur >= 10 && (m.generation_mode || m.mode) === "text_to_video";
+  const supported = (m.durations || [5]);
+  const candidates = supported.filter(d => d <= Math.min(15, requestedDur));
+  // Presenter reels render the whole narration (in parallel chunks), so they are priced at the full length.
+  const dur = isPresenter ? Math.max(5, Math.min(60, Math.round(requestedDur)))
+    : isMulti ? 5 : (candidates.length ? Math.max(...candidates) : (m.default_duration || 5));
+  const rawRes = $("falResSelect").value || m.default_resolution;
+  const resCode = (m.supported_resolutions || []).includes(rawRes) ? rawRes : m.default_resolution;
+  const res = RESOLUTION_LABELS[String(resCode).toUpperCase()] || String(resCode).toLowerCase();
+  let resp = null, data = {};
+  try {
+    // Multi-scene videos send the full requested length: the server works out the scenes + end card
+    // exactly as the job will order them, so the approved price matches the video produced.
+    resp = await fetch("/api/video/estimate", {
+      method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(isMulti
+        ? { model: m.id, duration: Math.max(10, Math.min(60, Math.round(requestedDur))), resolution: resCode, multi_scene: true }
+        : { model: m.id, duration: dur, resolution: resCode, scene_count: 1 }),
+    });
+    data = await readJson(resp);
+  } catch (_) {
+    finishEstimate(seq, false, "Couldn't check the cost estimate because the server can't be reached. Check your connection, then change a setting to try again.");
+    return;
+  }
+  if (!resp.ok || !data.ok || !data.estimate) {
+    finishEstimate(seq, false, `Couldn't check the cost estimate: ${apiError(resp, data, "the server didn't return one")}. Change a setting to try again.`);
+    return;
+  }
+  const clips = Number(data.broll_clips || 0);
+  const lay = data.layout;
+  const usdTotal = Number(data.estimate.estimated_total_usd);
+  if (data.estimate.within_spend_limit === false) {
+    finishEstimate(seq, false, `This video would cost about $${usdTotal.toFixed(2)}, above the $${Number(data.estimate.max_spend_limit_usd).toFixed(2)} limit per video. Choose a shorter length or a lower resolution.`);
+    return;
+  }
+  const budget = data.daily_budget;
+  if (budget && usdTotal > 0 && usdTotal > Number(budget.remaining_usd) + 1e-9) {
+    finishEstimate(seq, false, `This video would cost about $${usdTotal.toFixed(2)}, but only $${Number(budget.remaining_usd).toFixed(2)} of today's $${Number(budget.limit_usd).toFixed(2)} video budget is left. Choose a shorter length or try again later.`);
+    return;
+  }
+  const desc = (isMulti && lay) ? `${lay.target_seconds} seconds: ${lay.scene_count} AI scenes of ${lay.clip_seconds} seconds at ${res}`
+      + (lay.end_card_seconds ? ` and a ${lay.end_card_seconds}-second branded end card` : "")
+    : clips ? `${dur}-second presenter at ${res} and ${clips} B-roll cutaway${clips === 1 ? "" : "s"}`
+    : (!isPresenter && requested && Math.round(requested) !== dur) ? `a ${dur}-second AI clip at ${res}, extended to ${Math.round(requested)} seconds`
+    : `${dur} seconds at ${res}`;
+  finishEstimate(seq, true,
+    `Estimated cost: about $${usdTotal.toFixed(2)} (${desc}, plus voiceover, captions and music).`);
+}
+
+function updateSubmitState() {
+  const btn = $("submitVideoBtn");
+  if (videoSubmitting) return;
+  if (!readinessLoaded) {
+    btn.disabled = true;
+    btn.textContent = readinessFailed ? "Setup check failed" : "Checking setup…";
+    return;
+  }
+  btn.disabled = false;
+  btn.textContent = "Generate video";
+}
+
+/* ---------- Server readiness ---------- */
+async function loadReadiness(attempt = 1) {
+  let data = null;
+  try {
+    const resp = await fetch("/api/video/capabilities", { credentials: "same-origin" });
+    if (resp.status === 401) {
+      readinessFailed = true;
+      updateSubmitState();
+      showBanner("Your session has expired. Sign in again to create videos.", false);
+      return;
+    }
+    data = await readJson(resp);
+    if (!resp.ok || !data.ok) data = null;
+  } catch (_) { data = null; }
+  if (!data) {
+    if (attempt < 3) { setTimeout(() => loadReadiness(attempt + 1), 2000 * attempt); return; }
+    readinessFailed = true;
+    updateSubmitState();
+    showBanner("Couldn't check which video services are set up, so video generation is paused. Refresh the page to try again.", false);
+    return;
+  }
+
+  $("testModeBanner").hidden = data.test_mode !== true;
+  workerOnline = data.worker_online !== false;
+  if (!workerOnline) {
+    showBanner("The video worker isn't running, so new videos will wait in the queue. Start it with python -m video.worker, or set VIDEO_WORKER_EMBEDDED=true in .env and restart.", false);
+  }
+
+  falVideoReady = Boolean(data.modes?.realistic?.fal_configured);
+  openaiVideoReady = Boolean(data.modes?.realistic?.openai_video_configured);
+  const realisticReady = falVideoReady || openaiVideoReady || Boolean(data.modes?.realistic?.configured);
+  setStyleCardEnabled($("styleCardRealistic"), realisticReady, "Realistic AI video isn't set up on this server yet.");
+  // A presenter needs fal.ai's lip-sync models; without them the job would silently become a different video.
+  setStyleCardEnabled($("styleCardAvatar"), falVideoReady, "Needs the AI presenter service (fal.ai), which isn't set up on this server yet.");
+  $("avatarDisabledReason").hidden = falVideoReady;
+  $("falModelWrap").hidden = !falVideoReady;
+  $("falResWrap").hidden = !falVideoReady;
+
+  const pHint = $("providerStatusHint");
+  if (!realisticReady) {
+    pHint.textContent = "Realistic AI video generation is currently unavailable. Please configure the AI video provider. Animated videos still work at no cost.";
+    pHint.hidden = false;
+  } else if (!falVideoReady) {
+    pHint.textContent = "Talking presenter is turned off because the AI presenter service (fal.ai) hasn't been connected on this server. Realistic and animated videos work as normal.";
+    pHint.hidden = false;
+  } else {
+    pHint.hidden = true;
+  }
+
+  const voReady = Boolean(data.tts_providers?.local_tts?.available);
+  const voSel = $("voiceoverSelect");
+  if (!voReady) {
+    voSel.value = "none";
+    Array.from(voSel.options).forEach(o => { if (o.value !== "none") o.disabled = true; });
+    $("ttsStatusHint").textContent = "Voiceover is unavailable right now. Videos will still have subtitles and music.";
+  } else {
+    $("ttsStatusHint").textContent = "";
+  }
+
+  // Animation styles and cartoon presenters come from the server so new styles appear without a page change.
+  const anim = data.modes?.animated || {};
+  if (Array.isArray(anim.animation_styles) && anim.animation_styles.length) {
+    const sSel = $("animationStyleSelect");
+    const keep = sSel.value;
+    sSel.innerHTML = "";
+    anim.animation_styles.forEach(s => sSel.add(new Option(s.label, s.key)));
+    sSel.value = anim.animation_styles.some(s => s.key === keep) ? keep : anim.animation_styles[0].key;
+  }
+  if (Array.isArray(anim.cartoon_characters) && anim.cartoon_characters.length) {
+    const cSel = $("cartoonCharacterSelect");
+    const keep = cSel.value;
+    cSel.innerHTML = "";
+    anim.cartoon_characters.forEach(c => cSel.add(new Option(c.label, c.key)));
+    cSel.value = anim.cartoon_characters.some(c => c.key === keep) ? keep : anim.cartoon_characters[0].key;
+  }
+
+  const mSel = $("musicSelect");
+  mSel.innerHTML = '<option value="none">None</option>';
+  (data.music?.tracks || []).forEach(t => mSel.add(new Option(t.label, t.filename)));
+
+  readinessLoaded = true;
+  selectStyle(selectedStyle); // re-checks availability and refreshes the estimate
+  updateSubmitState();
+  resumeActiveJob();
+}
+
+async function loadPlatformsStatus() {
+  try {
+    const r = await fetch("/api/video/social/platforms", { credentials: "same-origin" });
+    const d = await readJson(r);
+    if (r.ok && d.ok) platformsCache = d.platforms || [];
+  } catch (_) { /* publishing status is optional */ }
+  syncPublishState();
+}
+
+function syncPublishState() {
+  const p = platformsCache.find(x => x.content_platform === selectedPlatform);
+  const btn = $("publishVideoBtn");
+  const link = $("connectAccountLink");
+  const statusEl = $("publishStatusArea");
+  const name = platformMeta(selectedPlatform).display_name;
+  btn.textContent = `Publish to ${name}`;
+  if (!p) {
+    btn.disabled = true;
+    link.hidden = true;
+    statusEl.textContent = platformsCache.length ? `Direct publishing to ${name} isn't available yet. Download the MP4 instead.` : "";
+    return;
+  }
+  if (p.connected) {
+    btn.disabled = false;
+    link.hidden = true;
+    statusEl.textContent = `Posting as ${p.account_name || p.account_id || name}.`;
+  } else {
+    btn.disabled = true;
+    link.hidden = false;
+    link.href = selectedPlatform === "linkedin" ? "/auth/linkedin" : "/accounts";
+    statusEl.textContent = `${name} isn't connected. Connect it to publish, or download the MP4.`;
+  }
+}
+
+/* ---------- Job progress ---------- */
+let progressStage = 0;
+
+function updateProgressUI(status) {
+  $("progressPanel").hidden = false;
+  const done = status === "COMPLETED";
+  if (status in STAGE_FOR_STATUS) progressStage = Math.max(progressStage, STAGE_FOR_STATUS[status]);
+  const running = status in STAGE_FOR_STATUS;
+  document.querySelectorAll("#progressSteps .progress-step").forEach((el, idx) => {
+    el.classList.toggle("done", done || idx < progressStage);
+    el.classList.toggle("active", running && idx === progressStage);
+  });
+  const pill = $("activeJobStatus");
+  pill.textContent = STATUS_LABELS[status] || String(status || "").replace(/_/g, " ").toLowerCase().replace(/^./, c => c.toUpperCase());
+  pill.className = "status-pill" + (done ? " ok" : (["FAILED", "CANCELLED", "EXPIRED"].includes(status) ? " err" : " warn"));
+}
+
+function resetJobPanels() {
+  progressStage = 0;
+  $("resultMetaPanel").hidden = true;
+  $("downloadLink").hidden = true;
+  $("publishResults").textContent = "";
+  $("previewStage").innerHTML = '<div class="missing">Your video is being made. The preview appears here when it is ready.</div>';
+}
+
+function renderJob(job) {
+  selectedJobId = job.id;
+  const s = job.settings || {};
+  const meta = platformMeta(s.target_platform || job.target_platform || selectedPlatform);
+  const styleLabel = job.generation_mode === "animated"
+    ? (s.animation_style === "cartoon_character" ? "Animated Video (cartoon character)"
+      : s.animation_style === "character_3d" ? "Animated Video (3D presenter)" : "Animated Video")
+    : (job.generation_mode === "talking_avatar" ? "Talking presenter" : "Realistic AI Video");
+  $("activeJobHeader").textContent = `Video #${job.id}`;
+  $("activeJobPlatformLabel").textContent = `${meta.display_name}, ${styleLabel.toLowerCase()}`;
+  updateProgressUI(job.status);
+  const cancelBtn = $("cancelJobBtn");
+  cancelBtn.hidden = TERMINAL_STATUSES.includes(job.status);
+  cancelBtn.disabled = job.status === "CANCEL_REQUESTED";
+  cancelBtn.textContent = job.status === "CANCEL_REQUESTED" ? "Cancelling…" : "Cancel";
+
+  if (job.status === "COMPLETED" && job.assets && job.assets.length) {
+    const composed = job.assets.find(a => a.asset_type === "composed_video");
+    const primary = composed || job.assets.find(a => a.asset_type === "video") || job.assets[0];
+    const existing = $("previewStage").querySelector("video");
+    if (!existing || existing.getAttribute("src") !== primary.media_url) {
+      $("previewStage").innerHTML = `<video class="video-preview" controls playsinline src="${esc(primary.media_url)}"></video>`;
+    }
+    const dl = $("downloadLink");
+    dl.href = `${primary.media_url}?download=1`;
+    dl.hidden = false;
+    $("resultMetaPanel").hidden = false;
+    const dur = s.target_duration || s.duration || job.duration_seconds || "";
+    const vc = job.voice_cast;
+    const voice = vc && vc.voice
+      ? `\nVoice: ${vc.voice} (${vc.gender}, ${vc.age_group}, ${vc.personality}${vc.source === "content" ? ", chosen from the content" : ""})`
+      : "";
+    $("activeJobInfo").textContent =
+      `Platform: ${meta.display_name}\nStyle: ${styleLabel}\nDuration: ${dur} s\nFormat: ${s.aspect_ratio || ""}\nResolution: ${RESOLUTION_LABELS[String(s.resolution || "").toUpperCase()] || s.resolution || ""}${voice}`;
+    $("activeJobInfo").style.whiteSpace = "pre-line";
+    const cap = $("publishCaption");
+    if (!cap.value.trim()) {
+      cap.value = (lastPlan && lastPlan.platform_caption) || (job.prompt || "").slice(0, 280);
+      lastAutoCaption = cap.value;
+    }
+    syncPublishState();
+  } else if (job.status === "COMPLETED") {
+    showBanner(`Video #${job.id} finished, but its file is no longer available. It may have expired.`, false);
+  } else if (["FAILED", "CANCELLED", "EXPIRED"].includes(job.status)) {
+    showBanner(job.error_message || `Video #${job.id} ended with status ${(STATUS_LABELS[job.status] || job.status).toLowerCase()}.`, false);
+  }
+}
+
+/* Polling: one request at a time, gentle backoff (2.5 s to 10 s), paused while the tab is hidden. */
+const poll = { id: null, timer: null, inFlight: false, delay: POLL_MIN_MS, failures: 0, gen: 0, lastStatus: null, queuedSince: 0, queueWarned: false };
+
+function stopPolling() {
+  clearTimeout(poll.timer);
+  poll.timer = null;
+  poll.id = null;
+  poll.gen += 1;
+}
+
+function startPolling(id) {
+  stopPolling();
+  Object.assign(poll, { id, delay: POLL_MIN_MS, failures: 0, lastStatus: null, queuedSince: 0, queueWarned: false });
+  pollOnce();
+}
+
+function scheduleNextPoll() {
+  clearTimeout(poll.timer);
+  poll.timer = null;
+  if (!poll.id || document.hidden) return; // visibilitychange restarts it
+  poll.timer = setTimeout(pollOnce, poll.delay);
+}
+
+async function pollOnce() {
+  if (!poll.id || poll.inFlight || document.hidden) return;
+  const gen = poll.gen;
+  const id = poll.id;
+  poll.inFlight = true;
+  let r = null, d = null;
+  try {
+    r = await fetch(`/api/video/jobs/${id}`, { credentials: "same-origin", cache: "no-store" });
+    d = await readJson(r);
+  } catch (_) {
+    d = null;
+  } finally {
+    poll.inFlight = false;
+  }
+  if (gen !== poll.gen) { if (poll.id) pollOnce(); return; } // a newer job took over while this was in flight
+  if (r && [401, 403, 404].includes(r.status)) {
+    stopPolling();
+    showBanner(r.status === 404
+      ? `Video #${id} is no longer available. It may have expired.`
+      : "Your session has expired. Sign in again to keep following this video.", false);
+    return;
+  }
+  if (!r || !r.ok || !d || !d.ok || !d.job) {
+    poll.failures += 1;
+    if (poll.failures >= 8) {
+      stopPolling();
+      showBanner("Can't reach the server to check progress. Check your connection and refresh the page.", false);
+      return;
+    }
+    poll.delay = Math.min(POLL_MAX_MS, Math.round(poll.delay * 1.5));
+    scheduleNextPoll();
+    return;
+  }
+  poll.failures = 0;
+  const job = d.job;
+  if (job.status !== poll.lastStatus) {
+    poll.lastStatus = job.status;
+    poll.delay = POLL_MIN_MS;
+  } else {
+    poll.delay = Math.min(POLL_MAX_MS, Math.round(poll.delay * 1.4));
+  }
+  renderJob(job);
+  if (TERMINAL_STATUSES.includes(job.status)) { stopPolling(); return; }
+  checkQueueWait(job);
+  scheduleNextPoll();
+}
+
+async function checkQueueWait(job) {
+  if (job.status !== "QUEUED") {
+    if (poll.queueWarned) { poll.queueWarned = false; hideBanner(); }
+    poll.queuedSince = 0;
+    return;
+  }
+  if (!poll.queuedSince) {
+    const created = Date.parse(job.created_at || "");
+    poll.queuedSince = Number.isFinite(created) ? Math.min(Date.now(), created) : Date.now();
+  }
+  if (poll.queueWarned || Date.now() - poll.queuedSince < QUEUE_WARN_MS) return;
+  poll.queueWarned = true;
+  let online = workerOnline;
+  try {
+    const r = await fetch("/api/video/capabilities", { credentials: "same-origin" });
+    const d = await readJson(r);
+    if (r.ok && d.ok) online = d.worker_online !== false;
+  } catch (_) { /* keep the last known worker state */ }
+  if (poll.id !== job.id || poll.lastStatus !== "QUEUED") return;
+  showBanner(online
+    ? `Video #${job.id} is still waiting in the queue behind other videos. It starts automatically, so you can keep this page open or come back later.`
+    : `Video #${job.id} has been waiting for over a minute because the video worker isn't running. Start it with python -m video.worker (or set VIDEO_WORKER_EMBEDDED=true in .env and restart the app). The video starts automatically once the worker is running.`,
+    online);
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden || !poll.id) return;
+  clearTimeout(poll.timer);
+  poll.delay = POLL_MIN_MS;
+  pollOnce();
+});
+
+/** After a refresh, pick up the newest video that is still being made. */
+async function resumeActiveJob() {
+  if (poll.id) return;
+  try {
+    const r = await fetch("/api/video/jobs", { credentials: "same-origin", cache: "no-store" });
+    if (!r.ok) return;
+    const d = await readJson(r);
+    const active = (d.jobs || []).find(j => !TERMINAL_STATUSES.includes(j.status));
+    if (!active || poll.id) return;
+    resetJobPanels();
+    if (!$("videoWorkspace").hidden) {
+      showBanner(`Picking up where you left off: video #${active.id} is still being made.`, true);
+    }
+    startPolling(active.id);
+  } catch (_) { /* nothing to resume */ }
+}
+
+/* ---------- Plan + prompt helpers ---------- */
+async function fetchPlan(applyDuration) {
+  const prompt = $("promptInput").value.trim() || "Corporate business overview";
+  const before = resolvedDurationValue();
+  let r = null, d = {};
+  try {
+    r = await fetch("/api/video/plan", {
+      method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        prompt,
+        target_platform: selectedPlatform,
+        video_mode: selectedStyle,
+        animation_style: selectedStyle === "animated" ? ($("animationStyleSelect").value || "brand_intro") : "brand_intro",
+        duration: applyDuration || customDurationInvalid() ? null : resolvedDurationValue(),
+        aspect_ratio: $("aspectSelect").value,
+        language: $("languageSelect").value,
+      }),
+    });
+    d = await readJson(r);
+  } catch (_) {
+    return { ok: false, message: "Can't reach the server. Check your connection and try again." };
+  }
+  if (!r.ok || !d.ok || !d.plan) {
+    return { ok: false, message: apiError(r, d, "The scene plan couldn't be prepared. Try again.") };
+  }
+  lastPlan = d.plan;
+  let durationChanged = false;
+  if (applyDuration && d.plan.duration_seconds) {
+    const recDur = String(d.plan.duration_seconds);
+    const sel = $("durationSelect");
+    if (Array.from(sel.options).some(o => o.value === recDur)) {
+      sel.value = recDur;
+      $("customDurationWrap").hidden = true;
+    } else {
+      sel.value = "custom";
+      $("customDurationWrap").hidden = false;
+      $("customDurationInput").value = recDur;
+    }
+    $("durationHint").textContent = `Recommended: ${recDur} seconds. ${d.plan.duration_recommendation?.reason || ""}`;
+    durationChanged = resolvedDurationValue() !== before;
+  }
+  $("aiPlanBox").hidden = false;
+  $("aiPlanTrendNote").textContent = d.plan.trend_context?.trend_note || "";
+  $("aiPlanScenes").innerHTML = (d.plan.scenes || [])
+    .map(s => `<div><strong>Scene ${esc(s.index)} (${esc(s.duration_seconds)} s):</strong> ${esc(s.on_screen_text)}</div>`)
+    .join("");
+  // Never overwrite a caption the user wrote or edited; only replace an empty or AI-written one.
+  const cap = $("publishCaption");
+  const planCaption = d.plan.platform_caption || "";
+  if (planCaption && (!cap.value.trim() || cap.value === lastAutoCaption)) {
+    cap.value = planCaption;
+    lastAutoCaption = planCaption;
+  }
+  if (durationChanged) refreshEstimate();
+  return { ok: true, durationChanged };
+}
+
+async function suggestPrompt(brief) {
+  let r = null, d = {};
+  try {
+    r = await fetch("/api/video/prompt-suggest", {
+      method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        brief,
+        generation_mode: selectedStyle === "animated" ? "animated" : "realistic",
+        aspect_ratio: $("aspectSelect").value,
+        duration: customDurationInvalid() ? 15 : (resolvedDurationValue() || 15),
+        use_ai: false,
+      }),
+    });
+    d = await readJson(r);
+  } catch (_) {
+    return { ok: false, prompt: "", message: "Can't reach the server. Check your connection and try again." };
+  }
+  if (!r.ok || !d.ok) return { ok: false, prompt: "", message: apiError(r, d, "Couldn't suggest an idea. Try again.") };
+  return { ok: true, prompt: d.prompt || "" };
+}
+
+/* ---------- Submit ---------- */
+async function submitVideoJob() {
+  hideBanner();
+  if (!readinessLoaded) { showBanner("Still checking which video services are set up. Try again in a moment.", false); return; }
+  if (customDurationInvalid()) {
+    showBanner("Enter a custom length between 5 and 60 seconds.", false);
+    $("customDurationInput").focus();
+    return;
+  }
+  if (selectedStyle === "talking_avatar" && !falVideoReady) {
+    showBanner("Talking presenter isn't available on this server. Choose Realistic or Animated instead.", false);
+    return;
+  }
+  const costKind = videoCostKind();
+  const needsApproval = costKind !== "free";
+  if (needsApproval) {
+    if (estimateState === "loading") { showBanner("The cost estimate is still loading. Wait a moment, then approve it.", false); return; }
+    if (estimateState !== "ok") { showBanner("The cost estimate couldn't be checked, so this video can't be approved yet. Change a setting or refresh the page to try again.", false); return; }
+    if (!$("costApproveCheck").checked) {
+      showBanner("Approve the estimated cost before generating.", false);
+      $("costApproveCheck").focus();
+      return;
+    }
+  }
+
+  const idempotencyKey = (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`;
+  const isAnim = selectedStyle === "animated";
+  let promptText = $("promptInput").value.trim();
+  if (!promptText) {
+    const sug = await suggestPrompt("");
+    if (sug.ok && sug.prompt) { promptText = sug.prompt; $("promptInput").value = promptText; }
+  }
+  // The plan preview is optional and never blocks generation, but if "Let AI decide" picks a new length,
+  // the price changed: the user must see and approve the new estimate first.
+  const plan = await fetchPlan($("durationSelect").value === "auto");
+  if (needsApproval && plan.ok && plan.durationChanged) {
+    showBanner(`The AI chose ${resolvedDurationValue()} seconds for this video, so the cost estimate changed. Review the new estimate, approve it, then choose Generate video again.`, false);
+    $("costApproveWrap").scrollIntoView({ behavior: "smooth", block: "center" });
+    return;
+  }
+
+  const durMode = $("durationSelect").value === "auto" ? "auto" : "manual";
+  const rawDur = resolvedDurationValue();
+  const durVal = rawDur === null ? null : Math.max(5, Math.min(60, Math.round(rawDur)));
+  const useFal = costKind === "fal";
+  const useOpenAI = costKind === "openai";
+  const falModel = defaultRealisticModel();
+  const rawRes = $("falResSelect").value || falModel.default_resolution;
+  const falRes = (falModel.supported_resolutions || []).includes(rawRes) ? rawRes : falModel.default_resolution;
+  const falMode = falModel.generation_mode || falModel.mode || "text_to_video";
+  const isPresenter = useFal && falMode === "talking_avatar";
+  const isMultiScene = useFal && !isPresenter && (durVal === null || durVal >= 10) && falMode === "text_to_video";
+  // Clip models only render certain lengths (e.g. 6 or 10 s). Any other length is rendered at the nearest
+  // supported clip and extended locally; presenters and multi-scene videos cover any length themselves.
+  const needsExtend = useFal && !isPresenter && !isMultiScene
+    && (durVal === null || !(falModel.durations || []).includes(durVal));
+  const payload = {
+    provider: useFal ? "fal" : (isAnim ? "local_animated" : (useOpenAI ? "openai_video" : "stock")),
+    video_mode: isAnim ? "animated" : "realistic",
+    target_platform: selectedPlatform,
+    auto_compose: true,
+    duration_mode: durMode,
+    hybrid_extend: needsExtend,
+    multi_scene: isMultiScene, // scene count is derived server-side from the length (same as the estimate)
+    model: useFal ? falModel.id : (isAnim ? "animated/motion-graphics-v1" : (useOpenAI ? "openai/ai-scene-video-v1" : "stock/realistic-v1")),
+    generation_mode: useFal ? falMode : (isAnim ? "animated" : "text_to_video"),
+    prompt: promptText,
+    duration: durVal,
+    aspect_ratio: $("aspectSelect").value,
+    resolution: useFal ? falRes : "720P",
+    cost_approved: needsApproval ? $("costApproveCheck").checked : true,
+    animation_style: isAnim ? ($("animationStyleSelect").value || "brand_intro") : "brand_intro",
+    cartoon_character: $("cartoonCharacterSelect").value || "auto",
+    voiceover_language: $("voiceoverSelect").value,
+    voiceover_provider: "auto",
+    voice_gender: $("voiceGenderSelect").value || "auto",
+    presenter_age: $("presenterAgeSelect").value || "auto",
+    voice_tone: $("voiceStyleSelect").value || "auto",
+    idempotency_key: idempotencyKey,
+    subtitle_language: $("subtitlesSelect").value,
+    subtitle_font_size: Number($("subtitleSizeInput").value || 20),
+    subtitle_position: $("subtitlePosSelect").value || "bottom",
+    background_music: $("musicSelect").value,
+    music_volume: Number($("musicVolumeInput").value || 0.2),
+    duck_music: true,
+  };
+  let r = null, d = {};
+  try {
+    r = await fetch("/api/video/jobs", {
+      method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    d = await readJson(r);
+  } catch (_) {
+    showBanner("Can't reach the server, so the video wasn't started. Check your connection and try again.", false);
+    return;
+  }
+  if (!r.ok || !d.ok || !d.job) {
+    showBanner(apiError(r, d, "The video couldn't be started. Try again."), false);
+    return;
+  }
+  // A started paid job consumes the approval: another click needs a fresh one.
+  $("costApproveCheck").checked = false;
+  showBanner(`Video #${d.job.id} is in the queue.`, true);
+  resetJobPanels();
+  startPolling(d.job.id);
+}
+
+/* ---------- Wiring ---------- */
+wireRadioGroup($("platformCards"), ".platform-card", selectPlatform, "platform");
+wireRadioGroup($("formatSwitch"), "button", selectFormat, "format");
+$("styleCardRealistic").addEventListener("click", () => selectStyle("realistic"));
+$("styleCardAvatar").addEventListener("click", () => selectStyle("talking_avatar"));
+$("styleCardAnimated").addEventListener("click", () => selectStyle("animated"));
+$("animationStyleSelect").addEventListener("change", () => { syncAnimatedOptions(); refreshEstimate(); });
+["cartoonCharacterSelect", "presenterAgeSelect", "voiceGenderSelect"].forEach(id =>
+  $(id).addEventListener("change", () => { if (is3dPresenter()) refreshEstimate(); }));
+
+$("durationSelect").addEventListener("change", async () => {
+  const v = $("durationSelect").value;
+  $("customDurationWrap").hidden = v !== "custom";
+  refreshEstimate();
+  if (v === "auto") {
+    $("durationHint").textContent = "Picking a length for your idea…";
+    const res = await fetchPlan(true);
+    if (!res.ok && $("durationSelect").value === "auto") {
+      $("durationHint").textContent = `Couldn't pick a length right now (${res.message}). The AI will choose one when you generate.`;
+    }
+  } else if (v === "custom") {
+    $("durationHint").textContent = customDurationInvalid() ? "Enter a length between 5 and 60 seconds." : `${resolvedDurationValue()} seconds selected.`;
+  } else {
+    $("durationHint").textContent = `${resolvedDurationValue()} seconds selected.`;
+  }
+});
+$("customDurationInput").addEventListener("input", () => {
+  $("durationHint").textContent = customDurationInvalid()
+    ? "Enter a length between 5 and 60 seconds."
+    : `${resolvedDurationValue()} seconds selected.`;
+  refreshEstimate(450); // debounced while typing
+});
+$("aspectSelect").addEventListener("change", () => { syncMonitorAspect(); refreshEstimate(); });
+$("falResSelect").addEventListener("change", () => refreshEstimate());
+$("falModelSelect").addEventListener("change", () => {
+  const isAvatar = AVATAR_MODEL_IDS.includes($("falModelSelect").value);
+  if (isAvatar && selectedStyle !== "talking_avatar" && styleAvailable("talking_avatar")) selectStyle("talking_avatar");
+  else if (!isAvatar && selectedStyle === "talking_avatar") selectStyle("realistic");
+  else refreshEstimate();
+});
+
+$("aiDurationBtn").addEventListener("click", (e) => withBusy(e.currentTarget, "Thinking…", async () => {
+  const res = await fetchPlan(true);
+  if (!res.ok) showBanner(`Couldn't recommend a length: ${res.message}`, false);
+}));
+$("previewPlanBtn").addEventListener("click", (e) => withBusy(e.currentTarget, "Planning…", async () => {
+  const res = await fetchPlan(false);
+  if (!res.ok) showBanner(`Couldn't preview the scene plan: ${res.message}`, false);
+}));
+$("draftPromptBtn").addEventListener("click", (e) => withBusy(e.currentTarget, "Suggesting…", async () => {
+  const res = await suggestPrompt($("promptInput").value);
+  if (!res.ok) { showBanner(`Couldn't suggest an idea: ${res.message}`, false); return; }
+  if (res.prompt) $("promptInput").value = res.prompt;
+}));
+
+$("videoForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (videoSubmitting || !readinessLoaded) return;  // a double-click must never create two paid jobs
+  videoSubmitting = true;
+  const btn = $("submitVideoBtn");
+  btn.disabled = true;
+  btn.textContent = "Starting…";
+  try {
+    await submitVideoJob();
+  } catch (err) {
+    showBanner("The video couldn't be started. Try again.", false);
+  } finally {
+    videoSubmitting = false;
+    updateSubmitState();
+  }
+});
+
+$("editRegenBtn").addEventListener("click", () => {
+  $("promptInput").focus();
+  $("promptInput").scrollIntoView({ behavior: "smooth", block: "center" });
+});
+
+$("cancelJobBtn").addEventListener("click", async (e) => {
+  if (!selectedJobId) return;
+  const btn = e.currentTarget;
+  btn.disabled = true;
+  btn.textContent = "Cancelling…";
+  try {
+    const r = await fetch(`/api/video/jobs/${selectedJobId}/cancel`, { method: "POST", credentials: "same-origin" });
+    const d = await readJson(r);
+    if (!r.ok || d.ok === false) showBanner(apiError(r, d, "The video couldn't be cancelled. Try again."), false);
+  } catch (_) {
+    showBanner("Can't reach the server, so the video wasn't cancelled. Try again.", false);
+  }
+  btn.disabled = false;
+  btn.textContent = "Cancel";
+  startPolling(selectedJobId);
+});
+
+$("publishCaption").addEventListener("input", () => { lastAutoCaption = ""; });
+
+$("publishVideoBtn").addEventListener("click", async (ev) => {
+  if (!selectedJobId) return;
+  const btn = ev.currentTarget;
+  if (btn.disabled) return;
+  btn.disabled = true;
+  $("publishResults").textContent = "Publishing. This can take a minute or two for LinkedIn while it processes the video.";
+  let r = null, d = {};
+  try {
+    r = await fetch(`/api/video/jobs/${selectedJobId}/publish`, {
+      method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        platforms: [publishTarget()],
+        caption: $("publishCaption").value,
+        confirmed: true,
+        // Same job + target + minute => same key, so a double click can never post twice.
+        idempotency_key: `pub-${selectedJobId}-${publishTarget()}-${Math.floor(Date.now() / 60000)}`,
+      }),
+    });
+    d = await readJson(r);
+  } catch (e) {
+    $("publishResults").textContent = "Can't reach the server. Check the platform before retrying, in case the post went through.";
+    btn.disabled = false;
+    return;
+  }
+  btn.disabled = false;
+  const results = Array.isArray(d.results) ? d.results : [];
+  let msg = d.message || "";
+  if (!msg && results.length) {
+    msg = results.map(x => {
+      const label = x.status === "PUBLISHED" ? "Published" : String(x.status || "").replace(/_/g, " ").toLowerCase();
+      return `${platformMeta(selectedPlatform).display_name}: ${label}${x.error_message ? ". " + x.error_message : ""}`;
+    }).join("\n");
+  }
+  if (!msg && !r.ok) msg = apiError(r, d, "Publishing failed.");
+  $("publishResults").textContent = msg || (d.ok ? "Sent for publishing." : "Publishing failed.");
+});
+
+/* Server-rendered forms (image post): show a busy state and block double submits. */
+document.querySelectorAll("form[data-busy-label]").forEach(form => {
+  form.addEventListener("submit", (e) => {
+    if (form.dataset.busy === "1") { e.preventDefault(); return; }
+    form.dataset.busy = "1";
+    const btn = form.querySelector('button[type="submit"]');
+    if (btn) {
+      btn.dataset.idleHtml = btn.innerHTML;
+      btn.innerHTML = `<span class="spinner" aria-hidden="true"></span>${esc(form.dataset.busyLabel)}`;
+      btn.setAttribute("aria-busy", "true");
+      // Disable after the browser has captured the submission, so the form still posts.
+      setTimeout(() => { btn.disabled = true; }, 0);
+    }
+    const hint = form.querySelector(".busy-hint");
+    if (hint) hint.hidden = false;
+  });
+});
+// Back/forward cache restores the page as it was: undo the busy state so the form works again.
+window.addEventListener("pageshow", (e) => {
+  if (!e.persisted) return;
+  document.querySelectorAll("form[data-busy-label]").forEach(form => {
+    form.dataset.busy = "";
+    const btn = form.querySelector('button[type="submit"]');
+    if (btn && btn.dataset.idleHtml) { btn.innerHTML = btn.dataset.idleHtml; btn.disabled = false; btn.removeAttribute("aria-busy"); }
+    const hint = form.querySelector(".busy-hint");
+    if (hint) hint.hidden = true;
+  });
+});
+
+applySelection();
+updateSubmitState();
+loadReadiness();
+loadPlatformsStatus();
+</script>
+{% endblock %}

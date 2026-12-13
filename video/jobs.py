@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -50,6 +51,33 @@ def _row_to_job(row: Any) -> dict[str, Any] | None:
     return data
 
 
+def _company_spend_last_24h(conn: Any, company_id: int) -> float:
+    since = (_now_dt() - timedelta(hours=24)).isoformat(timespec="seconds")
+    spent = conn.execute(
+        """
+        SELECT COALESCE(SUM(COALESCE(actual_cost_usd, estimated_cost_usd)), 0)
+        FROM video_jobs
+        WHERE company_id = ? AND created_at >= ?
+          AND NOT (status IN ('FAILED', 'CANCELLED') AND COALESCE(provider_request_id, '') = ''
+                   AND actual_cost_usd IS NULL)
+        """,
+        (company_id, since),
+    ).fetchone()[0]
+    return float(spent or 0.0)
+
+
+def company_daily_budget(company_id: int) -> dict[str, float] | None:
+    """The per-company 24 h video budget the next job is checked against (None when unlimited)."""
+    from video.pricing import company_daily_spend_limit_usd
+
+    cap = company_daily_spend_limit_usd()
+    if cap <= 0:
+        return None
+    with db.session() as conn:
+        spent = _company_spend_last_24h(conn, company_id)
+    return {"limit_usd": round(cap, 4), "spent_usd": round(spent, 4), "remaining_usd": round(max(0.0, cap - spent), 4)}
+
+
 def create_video_job(
     *,
     company_id: int,
@@ -64,19 +92,29 @@ def create_video_job(
     max_spend_usd: float | None = None,
     idempotency_key: str | None = None,
     max_attempts: int = 3,
+    scene_count: int = 1,
+    enforce_job_cap: bool = True,
+    enforce_company_quota: bool = False,
+    extra_cost_usd: float = 0.0,
+    extra_cost_note: str | None = None,
 ) -> tuple[dict[str, Any], CostEstimate, bool]:
     """
-    Validate cost approval & spend limit, enforce idempotency, and persist a QUEUED job.
-    Returns (job_dict, cost_estimate, created_new).
+    Validate cost approval & spend limit, enforce idempotency and per-company quotas, and persist a
+    QUEUED job. Returns (job_dict, cost_estimate, created_new).
     """
+    from video.pricing import CompanyQuotaError, company_daily_spend_limit_usd, company_max_active_jobs
+
     estimate = estimate_cost(
         model,
         resolution=resolution,
         duration_seconds=float(duration_seconds),
-        scene_count=1,
+        scene_count=max(1, int(scene_count)),
         max_spend_usd=max_spend_usd,
+        extra_usd=extra_cost_usd,
+        extra_note=extra_cost_note,
     )
-    validate_spend_limit(estimate, approved=cost_approved)
+    if enforce_job_cap:
+        validate_spend_limit(estimate, approved=cost_approved)
 
     clean_idem = (idempotency_key or "").strip() or None
     now = _now_iso()
@@ -84,6 +122,10 @@ def create_video_job(
     settings_json = json.dumps(settings, sort_keys=True)
 
     with db.session() as conn:
+        # BEGIN IMMEDIATE: the quota checks + insert are atomic, so parallel requests can't both slip
+        # under the limit.
+        if enforce_company_quota and not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
         if clean_idem is not None:
             existing = conn.execute(
                 "SELECT * FROM video_jobs WHERE company_id = ? AND idempotency_key = ?",
@@ -93,6 +135,29 @@ def create_video_job(
                 job = _row_to_job(existing)
                 assert job is not None
                 return job, estimate, False
+
+        paid = estimate.estimated_total_usd > 0
+        max_active = company_max_active_jobs() if (enforce_company_quota and paid) else 0
+        if max_active > 0:
+            # Only paid jobs count: free local renders are already serialized by the worker.
+            active = conn.execute(
+                f"SELECT COUNT(*) FROM video_jobs WHERE company_id = ? AND estimated_cost_usd > 0 "
+                f"AND status IN ({','.join('?' * len(ACTIVE_JOB_STATES))})",
+                (company_id, *ACTIVE_JOB_STATES),
+            ).fetchone()[0]
+            if int(active) >= max_active:
+                raise CompanyQuotaError(
+                    f"You already have {int(active)} videos in progress (limit {max_active}). "
+                    "Wait for one to finish or cancel it, then try again."
+                )
+        daily_cap = company_daily_spend_limit_usd() if enforce_company_quota else 0.0
+        if daily_cap > 0 and paid:
+            spent = _company_spend_last_24h(conn, company_id)
+            if float(spent) + estimate.estimated_total_usd > daily_cap:
+                raise CompanyQuotaError(
+                    f"Daily video budget reached: ${float(spent):.2f} used of ${daily_cap:.2f} in the last 24 hours "
+                    f"(this video ~${estimate.estimated_total_usd:.2f}). Raise VIDEO_DAILY_SPEND_LIMIT_USD to allow more."
+                )
 
         cur = conn.execute(
             """
@@ -249,14 +314,16 @@ def save_provider_submission(
 ) -> None:
     now = _now_iso()
     with db.session() as conn:
+        # Preserve a user cancellation that arrived while we were submitting; the worker's poll loop
+        # will then send the provider cancel instead of silently running a paid job to completion.
         conn.execute(
             """
             UPDATE video_jobs
             SET provider_request_id = ?,
                 uploaded_urls_json = ?,
-                status = ?,
+                status = CASE WHEN status = 'CANCEL_REQUESTED' THEN status ELSE ? END,
                 updated_at = ?
-            WHERE id = ?
+            WHERE id = ? AND status NOT IN ('CANCELLED', 'COMPLETED', 'FAILED')
             """,
             (
                 provider_request_id,
@@ -268,11 +335,62 @@ def save_provider_submission(
         )
 
 
+def mark_processing(job_id: int) -> None:
+    """Provider renders are running (used by multi-request pipelines that keep no single request id)."""
+    with db.session() as conn:
+        conn.execute(
+            """
+            UPDATE video_jobs SET status = ?, updated_at = ?
+            WHERE id = ? AND status NOT IN ('CANCEL_REQUESTED', 'CANCELLED', 'COMPLETED', 'FAILED')
+            """,
+            (STATUS_PROCESSING, _now_iso(), job_id),
+        )
+
+
 def mark_downloading(job_id: int) -> None:
     with db.session() as conn:
         conn.execute(
-            "UPDATE video_jobs SET status = ?, updated_at = ? WHERE id = ?",
+            """
+            UPDATE video_jobs SET status = ?, updated_at = ?
+            WHERE id = ? AND status NOT IN ('CANCEL_REQUESTED', 'CANCELLED', 'COMPLETED', 'FAILED')
+            """,
             (STATUS_DOWNLOADING, _now_iso(), job_id),
+        )
+
+
+def touch_job(job_id: int) -> None:
+    """Heartbeat: refresh updated_at while a worker actively owns the job (prevents false recovery)."""
+    with db.session() as conn:
+        conn.execute(
+            """
+            UPDATE video_jobs SET updated_at = ?
+            WHERE id = ? AND status IN ('CLAIMED', 'SUBMITTING', 'PROCESSING', 'DOWNLOADING', 'CANCEL_REQUESTED')
+            """,
+            (_now_iso(), job_id),
+        )
+
+
+def finalize_lost_claim(job_id: int) -> str:
+    """Called when a worker could not start a claimed job. Completes a pending cancel instead of
+    leaving the job stuck in CANCEL_REQUESTED with a worker_id that no one will ever reclaim."""
+    job = get_job(job_id)
+    if job is None:
+        return STATUS_FAILED
+    if job["status"] == STATUS_CANCEL_REQUESTED and not (job.get("provider_request_id") or "").strip():
+        mark_cancelled(job_id, "Cancelled by user before submission.")
+        return STATUS_CANCELLED
+    return str(job["status"])
+
+
+def record_spend(job_id: int, usd: float) -> None:
+    """Add provider spend as it happens (multi-render pipelines), so failed/retried attempts still count
+    toward the daily budget and a retry that reuses finished clips is not billed twice."""
+    if not usd or usd <= 0:
+        return
+    with db.session() as conn:
+        conn.execute(
+            "UPDATE video_jobs SET actual_cost_usd = COALESCE(actual_cost_usd, 0) + ?, updated_at = ? WHERE id = ?",
+            (round(float(usd), 4), _now_iso(), job_id),
         )
 
 
@@ -280,11 +398,12 @@ def mark_completed(
     job_id: int,
     *,
     actual_cost_usd: float | None = None,
-) -> None:
+) -> str:
+    """Complete the job unless the user cancelled it meanwhile. Returns the resulting status."""
     now = _now_iso()
     expires = compute_video_expiry_iso()
     with db.session() as conn:
-        conn.execute(
+        cur = conn.execute(
             """
             UPDATE video_jobs
             SET status = ?,
@@ -294,10 +413,18 @@ def mark_completed(
                 expires_at = ?,
                 error_code = NULL,
                 error_message = NULL
-            WHERE id = ? AND status != ?
+            WHERE id = ? AND status NOT IN (?, ?)
             """,
-            (STATUS_COMPLETED, actual_cost_usd, now, now, expires, job_id, STATUS_CANCELLED),
+            (STATUS_COMPLETED, actual_cost_usd, now, now, expires, job_id, STATUS_CANCELLED, STATUS_CANCEL_REQUESTED),
         )
+        if cur.rowcount == 1:
+            return STATUS_COMPLETED
+        row = conn.execute("SELECT status FROM video_jobs WHERE id = ?", (job_id,)).fetchone()
+    status = str(row["status"]) if row is not None else STATUS_FAILED
+    if status == STATUS_CANCEL_REQUESTED:
+        mark_cancelled(job_id, "Cancelled by user.")
+        return STATUS_CANCELLED
+    return status
 
 
 def mark_failed_or_retry(
@@ -312,8 +439,17 @@ def mark_failed_or_retry(
     job = get_job(job_id)
     if job is None:
         return STATUS_FAILED
+    if job["status"] in (STATUS_CANCELLED, STATUS_COMPLETED):
+        return str(job["status"])
+    if job["status"] == STATUS_CANCEL_REQUESTED:
+        # Never re-queue (and re-bill) a job the user asked to cancel.
+        mark_cancelled(job_id, f"Cancelled by user ({error_code}).")
+        return STATUS_CANCELLED
     attempts = int(job["attempt_count"])
     max_attempts = int(job["max_attempts"])
+    # Polling-phase retries (provider_request_id already saved) skip mark_submitting, so they are
+    # counted here; otherwise a timed-out poll would be re-queued forever.
+    has_request = bool((job.get("provider_request_id") or "").strip())
     now_dt = _now_dt()
     now_iso = now_dt.isoformat(timespec="seconds")
 
@@ -328,12 +464,21 @@ def mark_failed_or_retry(
                     worker_id = NULL,
                     claimed_at = NULL,
                     next_retry_at = ?,
+                    attempt_count = attempt_count + ?,
                     error_code = ?,
                     error_message = ?,
                     updated_at = ?
-                WHERE id = ?
+                WHERE id = ? AND status NOT IN ('CANCELLED', 'COMPLETED', 'CANCEL_REQUESTED')
                 """,
-                (STATUS_QUEUED, next_retry, error_code, error_message[:500], now_iso, job_id),
+                (
+                    STATUS_QUEUED,
+                    next_retry,
+                    1 if has_request else 0,
+                    error_code,
+                    error_message[:500],
+                    now_iso,
+                    job_id,
+                ),
             )
         return STATUS_QUEUED
 
@@ -342,10 +487,11 @@ def mark_failed_or_retry(
             """
             UPDATE video_jobs
             SET status = ?,
+                worker_id = NULL,
                 error_code = ?,
                 error_message = ?,
                 updated_at = ?
-            WHERE id = ?
+            WHERE id = ? AND status NOT IN ('CANCELLED', 'COMPLETED')
             """,
             (STATUS_FAILED, error_code, error_message[:500], now_iso, job_id),
         )
@@ -363,10 +509,20 @@ def request_cancel(job_id: int, company_id: int) -> dict[str, Any] | None:
         if row is None:
             return None
         status = str(row["status"])
-        if status == STATUS_QUEUED:
+        if status == STATUS_QUEUED and (row["provider_request_id"] or "").strip():
+            # A re-queued polling job already has a live (billing) remote request: let a worker
+            # reconcile it so the provider cancel is actually sent and CDN uploads are cleaned.
             conn.execute(
-                "UPDATE video_jobs SET status = ?, updated_at = ? WHERE id = ?",
-                (STATUS_CANCELLED, now, job_id),
+                """
+                UPDATE video_jobs SET status = ?, worker_id = NULL, claimed_at = NULL, updated_at = ?
+                WHERE id = ? AND status = ?
+                """,
+                (STATUS_CANCEL_REQUESTED, now, job_id, STATUS_QUEUED),
+            )
+        elif status == STATUS_QUEUED:
+            conn.execute(
+                "UPDATE video_jobs SET status = ?, updated_at = ? WHERE id = ? AND status = ?",
+                (STATUS_CANCELLED, now, job_id, STATUS_QUEUED),
             )
         elif status in (STATUS_CLAIMED, STATUS_SUBMITTING, STATUS_PROCESSING, STATUS_DOWNLOADING):
             conn.execute(
@@ -417,12 +573,6 @@ def recover_interrupted_jobs(stale_after_seconds: int = 300) -> dict[str, int]:
       error_code='submission_uncertain_manual_review' for manual reconciliation.
     """
     cutoff = (_now_dt() - timedelta(seconds=stale_after_seconds)).isoformat(timespec="seconds")
-    now = _now_iso()
-    resumed_polling = 0
-    requeued = 0
-    manual_review = 0
-    cancel_reconcile = 0
-
     with db.session() as conn:
         rows = conn.execute(
             """
@@ -432,61 +582,129 @@ def recover_interrupted_jobs(stale_after_seconds: int = 300) -> dict[str, int]:
             """,
             (cutoff,),
         ).fetchall()
+        return _recover_rows(conn, rows)
 
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        import psutil  # type: ignore[import-not-found]
+    except ImportError:
+        return True  # cannot tell: leave it to the stale-time recovery
+    try:
+        return psutil.pid_exists(pid)
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def recover_jobs_of_dead_workers(hostname: str) -> dict[str, int]:
+    """Recover active jobs whose owning worker process on this host has exited (reload/crash).
+
+    Worker ids are "<host>-<pid>-<slot>". Jobs owned by a live process (e.g. a separate
+    `python -m video.worker`) are left alone.
+    """
+    prefix = f"{hostname}-"
+    my_pid = os.getpid()
+    with db.session() as conn:
+        rows = conn.execute(
+            """
+            SELECT * FROM video_jobs
+            WHERE status IN ('CLAIMED', 'SUBMITTING', 'PROCESSING', 'DOWNLOADING', 'CANCEL_REQUESTED')
+              AND worker_id IS NOT NULL
+            """
+        ).fetchall()
+        dead = []
         for row in rows:
-            job_id = int(row["id"])
-            status = str(row["status"])
-            req_id = (row["provider_request_id"] or "").strip()
-            attempts = int(row["attempt_count"])
-            max_attempts = int(row["max_attempts"])
-            if status == STATUS_CANCEL_REQUESTED and req_id:
-                conn.execute(
-                    """
-                    UPDATE video_jobs
-                    SET worker_id = NULL, claimed_at = NULL, updated_at = ?
-                    WHERE id = ?
-                    """,
-                    (now, job_id),
-                )
-                cancel_reconcile += 1
-            elif req_id:
-                conn.execute(
-                    """
-                    UPDATE video_jobs
-                    SET status = ?, worker_id = NULL, claimed_at = NULL, updated_at = ?
-                    WHERE id = ?
-                    """,
-                    (STATUS_QUEUED, now, job_id),
-                )
-                resumed_polling += 1
-            elif status == STATUS_CLAIMED and attempts < max_attempts:
-                conn.execute(
-                    """
-                    UPDATE video_jobs
-                    SET status = ?, worker_id = NULL, claimed_at = NULL,
-                        error_code = 'worker_restarted',
-                        error_message = 'Recovered claimed job before external submission.',
-                        updated_at = ?
-                    WHERE id = ?
-                    """,
-                    (STATUS_QUEUED, now, job_id),
-                )
-                requeued += 1
-            else:
-                conn.execute(
-                    """
-                    UPDATE video_jobs
-                    SET status = ?,
-                        worker_id = NULL,
-                        claimed_at = NULL,
-                        error_code = 'submission_uncertain_manual_review',
-                        error_message = 'Worker restarted during external submission; remote outcome uncertain. Manual review required to prevent duplicate charges.',
-                        updated_at = ?
-                    WHERE id = ?
-                    """,
-                    (STATUS_FAILED, now, job_id),
-                )
-                manual_review += 1
+            wid = str(row["worker_id"] or "")
+            if not wid.startswith(prefix):
+                continue
+            try:
+                pid = int(wid[len(prefix):].split("-", 1)[0])
+            except ValueError:
+                continue
+            if pid != my_pid and not _pid_alive(pid):
+                dead.append(row)
+        return _recover_rows(conn, dead)
+
+
+def _recover_rows(conn: Any, rows: list[Any]) -> dict[str, int]:
+    now = _now_iso()
+    resumed_polling = 0
+    requeued = 0
+    manual_review = 0
+    cancel_reconcile = 0
+    for row in rows:
+        job_id = int(row["id"])
+        status = str(row["status"])
+        req_id = (row["provider_request_id"] or "").strip()
+        attempts = int(row["attempt_count"])
+        max_attempts = int(row["max_attempts"])
+        if status == STATUS_CANCEL_REQUESTED and req_id:
+            conn.execute(
+                """
+                UPDATE video_jobs
+                SET worker_id = NULL, claimed_at = NULL, updated_at = ?
+                WHERE id = ?
+                """,
+                (now, job_id),
+            )
+            cancel_reconcile += 1
+        elif req_id:
+            conn.execute(
+                """
+                UPDATE video_jobs
+                SET status = ?, worker_id = NULL, claimed_at = NULL, updated_at = ?
+                WHERE id = ?
+                """,
+                (STATUS_QUEUED, now, job_id),
+            )
+            resumed_polling += 1
+        elif status == STATUS_CANCEL_REQUESTED:
+            conn.execute(
+                """
+                UPDATE video_jobs
+                SET status = ?, worker_id = NULL, claimed_at = NULL, error_code = 'cancelled',
+                    error_message = 'Cancelled by user (worker restarted before submission completed).',
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (STATUS_CANCELLED, now, job_id),
+            )
+            cancel_reconcile += 1
+        elif attempts < max_attempts and (
+            status == STATUS_CLAIMED
+            or str(row["provider"] or "") in ("local_animated", "stock", "openai_video")
+            # Multi-request pipelines (presenter reel, multi-scene) keep no single request id; once
+            # PROCESSING they re-run safely and reuse every clip already downloaded to the job folder.
+            or status in (STATUS_PROCESSING, STATUS_DOWNLOADING)
+        ):
+            # Not yet submitted externally, or a local render that is safe to simply redo.
+            conn.execute(
+                """
+                UPDATE video_jobs
+                SET status = ?, worker_id = NULL, claimed_at = NULL,
+                    error_code = 'worker_restarted',
+                    error_message = 'Recovered claimed job before external submission.',
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (STATUS_QUEUED, now, job_id),
+            )
+            requeued += 1
+        else:
+            conn.execute(
+                """
+                UPDATE video_jobs
+                SET status = ?,
+                    worker_id = NULL,
+                    claimed_at = NULL,
+                    error_code = 'submission_uncertain_manual_review',
+                    error_message = 'Worker restarted during external submission; remote outcome uncertain. Manual review required to prevent duplicate charges.',
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (STATUS_FAILED, now, job_id),
+            )
+            manual_review += 1
 
     return {
         "resumed_polling": resumed_polling,
@@ -510,6 +728,12 @@ def create_video_asset(
     now = _now_iso()
     exp = expires_at or compute_video_expiry_iso()
     with db.session() as conn:
+        # A retried job rewrites the same file (same storage_key). Drop the stale row first: otherwise the
+        # older row expires sooner and the cleanup task deletes the file the new row still points to.
+        conn.execute(
+            "DELETE FROM video_assets WHERE job_id = ? AND storage_key = ? AND status = ?",
+            (job_id, storage_key, ASSET_READY),
+        )
         cur = conn.execute(
             """
             INSERT INTO video_assets (

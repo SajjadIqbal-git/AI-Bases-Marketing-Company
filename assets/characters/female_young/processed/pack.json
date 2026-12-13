@@ -1,0 +1,52 @@
+{
+ "version": 1,
+ "key": "female_young",
+ "size": [
+  1344,
+  1584
+ ],
+ "mouth_box": [
+  547,
+  415,
+  759,
+  609
+ ],
+ "eye_box": [
+  490,
+  290,
+  818,
+  406
+ ],
+ "mouth_center": [
+  653.7,
+  512.4
+ ],
+ "eye_center": [
+  654.4,
+  348.6
+ ],
+ "head_top": 126,
+ "poses": {
+  "point_left": {
+   "diff": 3.78
+  },
+  "point_right": {
+   "diff": 3.59
+  },
+  "explain": {
+   "diff": 6.82
+  },
+  "wave": {
+   "diff": 3.19
+  },
+  "count": {
+   "diff": 4.47
+  },
+  "welcome": {
+   "diff": 6.79
+  },
+  "thumbs": {
+   "diff": 4.7
+  }
+ }
+}

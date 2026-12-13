@@ -1,15 +1,28 @@
-fastapi
-uvicorn
-httpx
-openai
-python-dotenv
-pydantic
-bcrypt
-jinja2
-python-multipart
-itsdangerous
-pillow
-fal-client
+fastapi>=0.110
+uvicorn>=0.27
+httpx>=0.27
+openai>=1.40
+python-dotenv>=1.0
+pydantic>=2.5
+# bcrypt 4.1+ raises on passwords > 72 bytes (handled in /register); keep within the tested major.
+bcrypt>=4.1,<5
+jinja2>=3.1
+python-multipart>=0.0.9
+itsdangerous>=2.1
+pillow>=10.0
+numpy>=1.26
+fal-client>=0.5
 piper-tts
-faster-whisper
-cryptography
+faster-whisper>=1.0
+cryptography>=42
+pytest>=8.0
+# Optional: only when IMAGE_STORAGE_BACKEND=s3 (S3 / Cloudflare R2 temporary image storage)
+# boto3>=1.34
+# Arabic shaping + bidi for Pillow text (Pillow here is built without libraqm)
+arabic-reshaper>=3.0
+python-bidi>=0.5
+psutil>=5.9
+# 3D presenter neural lip sync (MuseTalk v1.5, MIT). Weights: python scripts/download_lipsync_models.py
+torch>=2.2
+transformers>=4.40
+diffusers>=0.30

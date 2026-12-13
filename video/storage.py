@@ -232,6 +232,14 @@ def run_video_cleanup_once(storage: LocalTempVideoStorage | None = None) -> dict
 
         expired_jobs = jobs.mark_expired_terminal_jobs(now_iso)
         protected_ids = jobs.list_protected_job_ids()
+        # Intermediate files (raw clips, B-roll, avatar chunks, frames, audio) are not registered assets:
+        # remove a job's whole folder as soon as its deliverables expire, instead of waiting for the
+        # mtime-based orphan sweep (which the deletions above just reset, doubling retention).
+        for jid in {int(a["job_id"]) for a in expired_assets if a.get("job_id") is not None} - protected_ids:
+            try:
+                active_storage.delete_job_dir(jid)
+            except OSError as exc:
+                logger.warning("Could not remove folder of expired video job %s: %s", jid, exc)
         orphans_removed = active_storage.sweep_orphans(protected_ids, video_retention_hours())
         return {
             "expired_assets_checked": len(expired_assets),

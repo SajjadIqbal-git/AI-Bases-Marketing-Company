@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ipaddress
+import logging
 import os
 import urllib.parse
 from pathlib import Path
@@ -10,14 +11,15 @@ from typing import Any
 
 from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
-from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
 
 import db
-import linkedin
 from video import jobs, storage
 from video.animated.planner import (
     ANIMATION_STYLES,
+    CARTOON_CHARACTER_STYLE,
+    CARTOON_CHARACTERS,
+    CHARACTER_3D_STYLE,
     SUPPORTED_ANIMATED_ASPECTS,
     SUPPORTED_ANIMATED_DURATIONS,
     VISUAL_THEMES,
@@ -32,16 +34,33 @@ from video.composer import (
     compose_video,
 )
 from video.cultural import validate_video_content, validate_video_scene
-from video.pricing import PricingError, SpendApprovalError, SpendLimitExceededError, estimate_cost
+from video.intelligence import (
+    build_ai_video_plan,
+    recommend_duration,
+)
+from video.pricing import (
+    CompanyQuotaError,
+    PricingError,
+    SpendApprovalError,
+    SpendLimitExceededError,
+    estimate_cost,
+    multi_scene_layout,
+)
 from video.prompt_helper import build_video_prompt
 from video.providers.base import VideoValidationError
 from video.providers.fal_provider import (
     CAPABILITIES,
     H3_I2V_MODEL,
+    H3_LIPSYNC_MODEL,
     H3_T2V_MODEL,
     HAILUO02_I2V_MODEL,
-    FalVideoProvider,
+    KLING_AVATAR_MODEL,
+    KLING_AVATAR_PRO_MODEL,
+    LTX_T2V_MODEL,
 )
+from video.providers.stock_provider import STOCK_MODEL_ID, STOCK_PROVIDER, stock_configured
+from video.providers.openai_video_provider import OPENAI_VIDEO_MODEL_ID, openai_video_configured
+from video.providers.test_mode_provider import make_fal_provider
 from video.social import (
     SocialPublishingError,
     check_publish_compatibility,
@@ -54,56 +73,102 @@ from video.subtitles import SubtitleError, SubtitleStyle, build_subtitles, trans
 from video.voiceover import (
     VoiceoverError,
     adapt_arabic_script_for_saudi,
+    check_voiceover_runtime,
     get_voiceover_provider,
     list_voices,
     resolve_voice,
 )
 
-FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
-templates = Jinja2Templates(directory=str(FRONTEND_DIR))
+from video import platforms as content_platforms
+from video import reel
+
+
+def _platform_error(exc: Exception) -> JSONResponse:
+    return JSONResponse({"ok": False, "message": str(exc)}, status_code=400)
+
 
 page_router = APIRouter(tags=["video-studio-pages"])
 router = APIRouter(prefix="/api/video", tags=["video"])
+logger = logging.getLogger("postroom.video.router")
 
 
 class CreateVideoJobPayload(BaseModel):
     provider: str = "fal"
     video_mode: str = "realistic"  # "realistic" | "animated"
     model: str
-    generation_mode: str  # "text_to_video" | "image_to_video"
-    prompt: str = Field(..., min_length=1, max_length=2000)
-    duration: int | None = None
+    generation_mode: str  # "text_to_video" | "image_to_video" | "talking_avatar"
+    prompt: str = Field(default="", max_length=2000)
+    duration: int | None = Field(default=None, ge=1, le=120)
     resolution: str | None = None
     aspect_ratio: str = "16:9"
     source_draft_id: int | None = None
     end_image_url: str | None = None
     prompt_enhance: bool = False
     seed: int | None = None
+    hybrid_extend: bool = False
+    multi_scene: bool = False
+    # Ignored for multi-scene videos: the server derives the scene count from the requested length
+    # (video.pricing.multi_scene_layout) so the approved estimate always matches what is ordered.
+    scene_count: int = Field(default=1, ge=1, le=12)
     visual_style: str = "corporate"
     animation_style: str = "brand_intro"
+    # Presenter for animation_style "cartoon_character": "auto" (match the voice) | "male" | "female".
+    cartoon_character: str = "auto"
     visual_theme: str = "executive_navy"
     voiceover_language: str = "en"  # "none" | "en" | "ar"
-    voice_gender: str = "female"
-    voice_tone: str = "professional"
+    # "auto" picks ElevenLabs via fal.ai -> OpenAI TTS -> local Audar. The old default "audar" ran a
+    # local LLM-based TTS on CPU, which could take minutes per clip.
+    voiceover_provider: str = "auto"
+    voiceover_speed: float = Field(default=1.0, ge=0.5, le=2.0)
+    # "auto" = decided per video by video/voice_casting.py: from the presenter (talking avatar) or from
+    # the content/industry/platform (no presenter). Explicit values are always respected.
+    voice_gender: str = "auto"  # "auto" | "male" | "female"
+    voice_tone: str = "auto"  # personality: auto | authoritative | professional | warm | friendly | energetic | calm | premium | inspiring
+    presenter_age: str = "auto"  # "auto" | "young" | "middle" | "senior" — drives presenter look AND voice
     subtitle_language: str = "none"  # "none" | "en" | "ar" | "both"
+    subtitle_font_name: str = "Tahoma"
+    subtitle_font_size: int = 20
+    subtitle_text_color: str = "#FFFFFF"
+    subtitle_position: str = "bottom"
+    subtitle_background_opacity: float = 0.6
     background_music: str = "none"
+    music_volume: float = Field(default=0.20, ge=0.0, le=1.0)
+    voiceover_volume: float = 1.0
+    duck_music: bool = True
     cost_approved: bool = False
     max_spend_usd: float | None = None
     idempotency_key: str | None = Field(default=None, max_length=128)
+    target_platform: str = "facebook_page"
+    auto_compose: bool = False
+    duration_mode: str = "manual"  # "manual" | "auto"
+
+
+class PlanVideoPayload(BaseModel):
+    prompt: str = Field(default="", max_length=2000)
+    target_platform: str = "facebook_page"
+    video_mode: str = "animated"
+    duration: int | None = Field(default=None, ge=1, le=120)
+    aspect_ratio: str | None = None
+    animation_style: str = "brand_intro"
+    language: str = "en"
+    model: str | None = None
 
 
 class EstimateCostPayload(BaseModel):
     model: str
-    duration: int
+    duration: int = Field(ge=1, le=120)
     resolution: str | None = None
-    scene_count: int = 1
+    scene_count: int = Field(default=1, ge=1, le=12)
+    # Realistic multi-scene video: `duration` is the full requested length; the server works out the
+    # scenes + end card exactly as job creation will (scene_count is then ignored).
+    multi_scene: bool = False
 
 
 class PromptSuggestPayload(BaseModel):
     brief: str = ""
     generation_mode: str = "text_to_video"
     aspect_ratio: str = "16:9"
-    duration: int = 5
+    duration: int = Field(default=5, ge=1, le=120)
     use_ai: bool = False
     ai_provider: str = "openai"
 
@@ -126,6 +191,7 @@ class SubtitlesGeneratePayload(BaseModel):
     translation_provider: str = "openai"
     font_name: str = "Tahoma"
     font_size: int = 20
+    text_color: str = "#FFFFFF"
     position: str = "bottom"
     background_opacity: float = 0.6
     use_whisper: bool = True
@@ -144,7 +210,8 @@ class ComposeJobPayload(BaseModel):
     use_voiceover: bool = True
     use_subtitles: bool = True
     music_track: str = "none"  # "none" or safe filename inside assets/music/
-    music_volume: float = 0.20
+    music_volume: float = Field(default=0.20, ge=0.0, le=1.0)
+    voiceover_volume: float = 1.0
     duck_music: bool = True
     fade_seconds: float = 0.5
 
@@ -204,7 +271,23 @@ def _require_company_id(request: Request) -> int | JSONResponse:
             prod_url = os.getenv("PRODUCTION_URL", "").strip().rstrip("/")
             if prod_url:
                 allowed.add(prod_url)
-            if origin not in allowed and not origin.startswith(("http://localhost", "http://127.0.0.1")):
+            from urllib.parse import urlparse
+
+            try:
+                parsed_origin = urlparse(origin)
+                is_local_origin = parsed_origin.scheme in ("http", "https") and (
+                    parsed_origin.hostname in ("localhost", "127.0.0.1")
+                )
+            except ValueError:
+                is_local_origin = False
+            # Same host as the request (scheme-insensitive, so a TLS-terminating proxy works), as main.py's
+            # CSRF middleware does. Exact hostname match: startswith() would accept localhost.attacker.com.
+            host_header = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").strip().lower()
+            try:
+                same_host = bool(host_header) and urlparse(origin).netloc.lower() == host_header
+            except ValueError:
+                same_host = False
+            if origin not in allowed and not is_local_origin and not same_host:
                 return JSONResponse(
                     {"ok": False, "message": "Cross-origin request rejected."},
                     status_code=403,
@@ -262,7 +345,56 @@ def _serialize_job(job: dict[str, Any], assets: list[dict[str, Any]] | None = No
         "expires_at": job.get("expires_at"),
         "completed_at": job.get("completed_at"),
         "assets": asset_list,
+        "voice_cast": _read_voice_cast(job_id),
     }
+
+
+def _read_voice_cast(job_id: int) -> dict[str, Any] | None:
+    """The voice the caster picked for this job (name, gender, age, personality, why), if decided yet."""
+    import json as _json
+
+    try:
+        # _safe_path (not job_dir) so listing jobs never creates empty folders.
+        path = storage.get_video_storage()._safe_path(f"job-{int(job_id)}") / "voice_cast.json"
+        if not path.is_file():
+            return None
+        data = _json.loads(path.read_text(encoding="utf-8"))
+        return {
+            k: data.get(k) for k in ("voice", "gender", "age_group", "personality", "source", "reasons")
+        }
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _all_fal_model_caps():
+    return (
+        CAPABILITIES[H3_T2V_MODEL],
+        CAPABILITIES[H3_I2V_MODEL],
+        CAPABILITIES[HAILUO02_I2V_MODEL],
+        CAPABILITIES[KLING_AVATAR_MODEL],
+        CAPABILITIES[KLING_AVATAR_PRO_MODEL],
+        CAPABILITIES[H3_LIPSYNC_MODEL],
+        CAPABILITIES[LTX_T2V_MODEL],
+    )
+
+
+def list_model_options() -> list[dict[str, Any]]:
+    """Return UI model metadata for realistic video models."""
+    return [
+        {
+            "id": m.model,
+            "mode": m.mode,
+            "generation_mode": m.mode,
+            "durations": list(m.supported_durations),
+            "default_duration": m.default_duration,
+            "resolutions": list(m.supported_resolutions),
+            "supported_resolutions": list(m.supported_resolutions),
+            "default_resolution": m.default_resolution,
+            "aspect_ratios": list(m.supported_aspect_ratios),
+            "inherits_image_aspect_ratio": m.inherits_image_aspect_ratio,
+        }
+        for m in _all_fal_model_caps()
+    ]
 
 
 @page_router.get("/video-studio")
@@ -274,34 +406,8 @@ def video_studio_page(request: Request):
     if company is None:
         request.session.clear()
         return RedirectResponse("/login", status_code=303)
-    connection = db.get_linkedin(company["id"])
-    return templates.TemplateResponse(
-        request,
-        "video_studio.html",
-        {
-            "title": "Video Studio",
-            "company": company,
-            "linkedin": connection,
-            "linkedin_ready": linkedin.configured(),
-            "models": [
-                {
-                    "id": m.model,
-                    "mode": m.mode,
-                    "durations": list(m.supported_durations),
-                    "default_duration": m.default_duration,
-                    "resolutions": list(m.supported_resolutions),
-                    "default_resolution": m.default_resolution,
-                    "aspect_ratios": list(m.supported_aspect_ratios),
-                    "inherits_image_aspect_ratio": m.inherits_image_aspect_ratio,
-                }
-                for m in (
-                    CAPABILITIES[H3_T2V_MODEL],
-                    CAPABILITIES[H3_I2V_MODEL],
-                    CAPABILITIES[HAILUO02_I2V_MODEL],
-                )
-            ],
-        },
-    )
+    # Legacy URL: video creation lives in the unified /create workspace.
+    return RedirectResponse("/create?platform=facebook_page", status_code=303)
 
 
 @router.get("/capabilities")
@@ -311,11 +417,7 @@ def get_capabilities(request: Request):
         return company_id
 
     models_payload = []
-    for cap in (
-        CAPABILITIES[H3_T2V_MODEL],
-        CAPABILITIES[H3_I2V_MODEL],
-        CAPABILITIES[HAILUO02_I2V_MODEL],
-    ):
+    for cap in _all_fal_model_caps():
         models_payload.append(
             {
                 "provider": cap.provider,
@@ -331,22 +433,76 @@ def get_capabilities(request: Request):
                 "supports_cancel": cap.supports_cancel,
             }
         )
+    from video.providers.test_mode_provider import test_mode_enabled
+
+    test_mode = test_mode_enabled()
+    fal_ok = test_mode or bool(os.getenv("FAL_KEY", "").strip())
+    openai_vid_ok = openai_video_configured()
+    stock_ok = stock_configured()
+    realistic_ok = fal_ok or stock_ok
+    local_tts_ok, local_tts_reason = check_voiceover_runtime()
+    music_dir = Path(__file__).resolve().parent.parent / "assets" / "music"
+    music_tracks = []
+    if music_dir.is_dir():
+        for p in sorted(music_dir.iterdir()):
+            if p.is_file() and p.suffix.lower() in (".wav", ".mp3", ".m4a", ".aac"):
+                music_tracks.append({"filename": p.name, "label": p.stem.replace("_", " ").title()})
+    try:
+        from video.worker import worker_online as _worker_online
+
+        worker_is_online = _worker_online()
+    except Exception:  # noqa: BLE001
+        worker_is_online = False
     return {
         "ok": True,
+        "worker_online": worker_is_online,
+        # Free test mode: fal.ai is replaced by locally rendered sample footage; nothing is charged.
+        "test_mode": test_mode,
         "modes": {
-            "realistic": {"available": True, "models": models_payload},
+            "realistic": {
+                "available": True,
+                "configured": realistic_ok,
+                "fal_configured": fal_ok,
+                "openai_video_configured": openai_vid_ok,
+                "stock_configured": stock_ok,
+                "provider": "fal" if fal_ok else ("openai_video" if openai_vid_ok else STOCK_PROVIDER),
+                "models": models_payload,
+            },
             "animated": {
                 "available": True,
+                "configured": True,
                 "model": "animated/motion-graphics-v1",
                 "supported_durations": list(SUPPORTED_ANIMATED_DURATIONS),
                 "supported_aspect_ratios": list(SUPPORTED_ANIMATED_ASPECTS),
                 "animation_styles": [
                     {"key": k, "label": v} for k, v in ANIMATION_STYLES.items()
                 ],
+                # Cartoon presenter style: an anime-style Saudi character with lip sync, gestures and a moving
+                # illustrated office, rendered locally at no cost (voiceover provider costs are unchanged).
+                "cartoon_character_style": CARTOON_CHARACTER_STYLE,
+                "cartoon_characters": [
+                    {"key": k, "label": v} for k, v in CARTOON_CHARACTERS.items()
+                ],
+                # Realistic 3D presenter: character pack + sets are generated once (paid images), then every
+                # video is rendered locally; see POST /api/video/character-estimate for the exact cost.
+                "character_3d_style": CHARACTER_3D_STYLE,
                 "visual_themes": [
                     {"key": k, "label": v} for k, v in VISUAL_THEMES.items()
                 ],
             },
+        },
+        "tts_providers": {
+            "local_tts": {
+                "available": local_tts_ok,
+                "configured": local_tts_ok,
+                "reason": local_tts_reason,
+                "languages": ["en", "ar"],
+            },
+        },
+        "music": {
+            "available": bool(music_tracks),
+            "tracks": music_tracks,
+            "reason": None if music_tracks else "No audio preset files found in assets/music/.",
         },
     }
 
@@ -357,17 +513,198 @@ def estimate_video_cost(request: Request, body: EstimateCostPayload):
     if isinstance(company_id, JSONResponse):
         return company_id
 
-    provider = FalVideoProvider()
+    if body.model == OPENAI_VIDEO_MODEL_ID:
+        if not 5 <= body.duration <= 60:
+            return JSONResponse({"ok": False, "message": "Duration must be between 5 and 60 seconds."}, status_code=400)
+        try:
+            est = estimate_cost(body.model, resolution="720P", duration_seconds=float(body.duration))
+        except PricingError as exc:
+            return JSONResponse({"ok": False, "message": str(exc)}, status_code=400)
+        return {"ok": True, "estimate": est.to_dict(), "broll_clips": 0}
+
+    provider = make_fal_provider()
     try:
-        est = provider.estimate_cost(
+        caps = provider.get_capabilities(body.model)
+        if body.multi_scene and caps.mode == "text_to_video":
+            layout = multi_scene_layout(body.duration, caps.supported_durations)
+            est = estimate_cost(
+                body.model,
+                resolution=_normalize_estimate_resolution(caps, body.resolution),
+                duration_seconds=float(layout.clip_seconds),
+                scene_count=layout.scene_count,
+            )
+            return {
+                "ok": True,
+                "estimate": est.to_dict(),
+                "broll_clips": 0,
+                "layout": layout.to_dict(),
+                "daily_budget": jobs.company_daily_budget(company_id),
+            }
+        if _is_reel_avatar(body.model):
+            if not 5 <= body.duration <= REEL_MAX_SECONDS:
+                raise VideoValidationError(f"Presenter videos can be 5 to {REEL_MAX_SECONDS} seconds long.")
+        elif body.duration not in caps.supported_durations:
+            raise VideoValidationError(
+                f"Unsupported duration {body.duration}s for {body.model}. Allowed: {caps.supported_durations}"
+            )
+        extra, note = _presenter_reel_extra(body.model, body.duration, body.resolution)
+        est = estimate_cost(
             body.model,
-            resolution=body.resolution,
-            duration=body.duration,
+            resolution=_normalize_estimate_resolution(caps, body.resolution),
+            duration_seconds=float(body.duration),
             scene_count=body.scene_count,
+            extra_usd=extra,
+            extra_note=note,
         )
     except (VideoValidationError, PricingError) as exc:
         return JSONResponse({"ok": False, "message": str(exc)}, status_code=400)
-    return {"ok": True, "estimate": est.to_dict()}
+    return {
+        "ok": True,
+        "estimate": est.to_dict(),
+        "broll_clips": reel.broll_count_for(body.duration) if extra else 0,
+        "daily_budget": jobs.company_daily_budget(company_id),
+    }
+
+
+REEL_MAX_SECONDS = 60
+
+
+class CharacterEstimatePayload(BaseModel):
+    character: str = "auto"  # auto | male | female
+    presenter_age: str = "auto"  # auto | young | middle | senior
+    voice_gender: str = "auto"
+    aspect_ratio: str = "9:16"
+
+
+# Script writing (one small LLM call) + TTS for up to a minute of narration, rounded up.
+CHARACTER_3D_PER_VIDEO_USD = 0.02
+
+
+def resolve_character_pack(character: str, presenter_age: str, voice_gender: str = "auto") -> tuple[str, str, str]:
+    """(gender, age_group, pack key) for a 3D presenter request.
+
+    An explicit gender/age is respected. "auto" age prefers a character that already exists for that gender
+    (no image cost), so a client is never charged for a new character it did not ask for.
+    """
+    from video.animated.character_pack import missing_raw_images, pack_key
+
+    g = character if character in ("male", "female") else (voice_gender if voice_gender in ("male", "female") else "male")
+    if presenter_age in ("young", "middle", "senior"):
+        a = presenter_age
+    else:
+        preferred = ("middle", "young", "senior") if g == "male" else ("young", "middle", "senior")
+        a = next((age for age in preferred if not missing_raw_images(pack_key(g, age))), preferred[0])
+    return g, a, pack_key(g, a)
+
+
+def character_3d_costs(company_id: int, character: str, presenter_age: str, voice_gender: str, aspect_ratio: str) -> dict[str, Any]:
+    from video.animated.backdrops import estimate_backdrop_cost
+    from video.animated.character_pack import estimate_pack_cost
+
+    from video.voiceover import free_mode
+
+    g, a, key = resolve_character_pack(character, presenter_age, voice_gender)
+    pack_usd = estimate_pack_cost(key)
+    sets_usd = estimate_backdrop_cost(company_id, aspect_ratio)
+    one_time = round(pack_usd + sets_usd, 3)
+    free = free_mode()
+    per_video = 0.0 if free else CHARACTER_3D_PER_VIDEO_USD
+    return {
+        "gender": g,
+        "age_group": a,
+        "pack": key,
+        "pack_ready": pack_usd == 0,
+        "sets_ready": sets_usd == 0,
+        "one_time_usd": one_time,
+        "per_video_usd": per_video,
+        "total_usd": round(one_time + per_video, 3),
+        "free_mode": free,
+        "note": (
+            ("Free mode: script and voice use the Gemini free tier, everything else renders locally. Cost: $0."
+             if free else "Character and sets already exist: only the script and voice are paid (about 2 cents).")
+            if one_time == 0
+            else "One-time images for "
+            + " and ".join(x for x, need in (("this presenter", pack_usd > 0), ("your brand's 3D sets", sets_usd > 0)) if need)
+            + "; later videos reuse them."
+        ),
+    }
+
+
+@router.post("/character-estimate")
+def estimate_character_3d(request: Request, body: CharacterEstimatePayload):
+    company_id = _require_company_id(request)
+    if isinstance(company_id, JSONResponse):
+        return company_id
+    if body.aspect_ratio not in SUPPORTED_ANIMATED_ASPECTS:
+        return JSONResponse({"ok": False, "message": f"Unsupported aspect ratio '{body.aspect_ratio}'."}, status_code=400)
+    if body.character not in CARTOON_CHARACTERS:
+        return JSONResponse({"ok": False, "message": f"Unsupported character '{body.character}'."}, status_code=400)
+    return {"ok": True, **character_3d_costs(company_id, body.character, body.presenter_age, body.voice_gender, body.aspect_ratio)}
+
+
+def _is_reel_avatar(model: str) -> bool:
+    """Talking presenters are rendered by the reel editor, which covers any length (parallel chunks)."""
+    from video.providers.fal_provider import TALKING_AVATAR_MODELS
+
+    return model in TALKING_AVATAR_MODELS and reel.reel_enabled()
+
+
+def _normalize_estimate_resolution(caps: Any, resolution: str | None) -> str:
+    wanted = (resolution or caps.default_resolution).strip().upper()
+    return next((r for r in caps.supported_resolutions if r.upper() == wanted), caps.default_resolution)
+
+
+def _presenter_reel_broll(
+    model: str, duration: float, resolution: str | None
+) -> tuple[float, str | None, str | None, str | None]:
+    """B-roll cutaways ordered by a talking-presenter reel, so the approved estimate covers them.
+
+    Picks the sharpest B-roll tier that keeps the whole reel inside VIDEO_MAX_SPEND_USD.
+    Returns (extra_cost, note, broll_model, broll_resolution).
+    """
+    from video.pricing import default_max_spend_usd
+    from video.providers.fal_provider import TALKING_AVATAR_MODELS
+
+    if model not in TALKING_AVATAR_MODELS or not reel.reel_enabled() or reel.broll_count_for(duration) <= 0:
+        return 0.0, None, None, None
+    caps = CAPABILITIES[model]
+    base = estimate_cost(
+        model, resolution=_normalize_estimate_resolution(caps, resolution), duration_seconds=float(duration)
+    ).estimated_total_usd
+    b_model, b_res, extra = reel.choose_broll(duration, base, default_max_spend_usd())
+    n = reel.broll_count_for(duration)
+    note = f"Includes {n} B-roll cutaway clip{'s' if n != 1 else ''} ({b_model} {b_res}), about ${extra:.2f}."
+    return extra, note, b_model, b_res
+
+
+def _presenter_reel_extra(model: str, duration: float, resolution: str | None = None) -> tuple[float, str | None]:
+    extra, note, _, _ = _presenter_reel_broll(model, duration, resolution)
+    return extra, note
+
+
+@router.post("/plan")
+def plan_video_content(request: Request, body: PlanVideoPayload):
+    company_id = _require_company_id(request)
+    if isinstance(company_id, JSONResponse):
+        return company_id
+    try:
+        norm_platform = content_platforms.require(body.target_platform, content_platforms.FORMAT_VIDEO).key
+    except content_platforms.UnsupportedPlatformError as exc:
+        return _platform_error(exc)
+
+    company = db.get_company(company_id)
+    plan = build_ai_video_plan(
+        company=company,
+        prompt=body.prompt,
+        platform=norm_platform,
+        video_mode=body.video_mode,
+        duration=body.duration,
+        aspect_ratio=body.aspect_ratio,
+        animation_style=body.animation_style,
+        language=body.language,
+        model=body.model,
+    )
+    return {"ok": True, "plan": plan}
 
 
 @router.post("/prompt-suggest")
@@ -433,13 +770,77 @@ def create_job(request: Request, body: CreateVideoJobPayload):
     if isinstance(company_id, JSONResponse):
         return company_id
 
-    if body.video_mode == "animated":
+    try:
+        norm_platform = content_platforms.require(body.target_platform, content_platforms.FORMAT_VIDEO).key
+    except content_platforms.UnsupportedPlatformError as exc:
+        return _platform_error(exc)
+
+    from video.voiceover import free_mode
+
+    if free_mode():
+        # $0 guarantee: only locally rendered animated videos (script + voice on the Gemini free tier).
+        local_animated = body.video_mode == "animated" and body.provider != "openai_video"
+        if not local_animated:
+            return JSONResponse(
+                {"ok": False, "message": "Free mode is on (VIDEO_FREE_MODE=1): only animated videos rendered on this "
+                                         "server are available. AI-generated footage needs a paid provider."},
+                status_code=400,
+            )
+        if body.animation_style == CHARACTER_3D_STYLE:
+            fc = character_3d_costs(company_id, body.cartoon_character, body.presenter_age, body.voice_gender,
+                                    body.aspect_ratio)
+            if fc["one_time_usd"] > 0:
+                return JSONResponse(
+                    {"ok": False, "message": "Free mode is on: this presenter or your brand's 3D sets don't exist yet "
+                                             "and would need paid images. Pick a presenter marked ready."},
+                    status_code=400,
+                )
+
+    if body.generation_mode == "talking_avatar" and body.provider != "fal":
+        return JSONResponse(
+            {"ok": False, "message": "Talking presenter videos need the fal.ai provider. It is not selected for this request."},
+            status_code=400,
+        )
+
+    if body.video_mode == "animated" and body.provider != "openai_video":
         company = db.get_company(company_id)
-        dur = body.duration if body.duration is not None else 5
+        effective_prompt = (body.prompt or "").strip()
+        if not effective_prompt:
+            built = build_video_prompt(
+                company,
+                brief="",
+                generation_mode="animated",
+                aspect_ratio=body.aspect_ratio,
+                duration=body.duration or 15,
+                use_ai=False,
+            )
+            effective_prompt = built.get("prompt") or f"{(company or {}).get('company_name') or 'Company'} promotional video"
+        is_3d = body.animation_style == CHARACTER_3D_STYLE
+        if body.animation_style in (CARTOON_CHARACTER_STYLE, CHARACTER_3D_STYLE) and body.cartoon_character not in CARTOON_CHARACTERS:
+            return JSONResponse(
+                {"ok": False, "message": f"Unsupported cartoon_character '{body.cartoon_character}'."}, status_code=400
+            )
+        char_costs: dict[str, Any] | None = None
+        if is_3d:
+            if body.aspect_ratio not in SUPPORTED_ANIMATED_ASPECTS:
+                return JSONResponse({"ok": False, "message": f"Unsupported aspect ratio '{body.aspect_ratio}'."}, status_code=400)
+            char_costs = character_3d_costs(
+                company_id, body.cartoon_character, body.presenter_age, body.voice_gender, body.aspect_ratio
+            )
+        if body.duration_mode == "auto" or body.duration is None:
+            rec = recommend_duration(
+                prompt=body.prompt,
+                platform=norm_platform,
+                video_mode="animated",
+                voiceover_language=body.voiceover_language,
+            )
+            dur = int(rec["recommended_duration"])
+        else:
+            dur = int(body.duration)
         try:
             plan = plan_animated_scenes(
                 company,
-                prompt=body.prompt,
+                prompt=effective_prompt,
                 animation_style=body.animation_style,
                 visual_theme=body.visual_theme,
                 duration=dur,
@@ -454,27 +855,68 @@ def create_job(request: Request, body: CreateVideoJobPayload):
             "aspect_ratio": body.aspect_ratio,
             "video_mode": "animated",
             "animation_style": body.animation_style,
+            "cartoon_character": body.cartoon_character if body.animation_style == CARTOON_CHARACTER_STYLE else None,
             "visual_theme": body.visual_theme,
             "voiceover_language": body.voiceover_language,
+            "voiceover_provider": body.voiceover_provider,
+            "voiceover_speed": body.voiceover_speed,
             "voice_gender": body.voice_gender,
-            "voice_tone": body.voice_tone,
+            "voice_tone": body.voice_tone, "presenter_age": body.presenter_age,
             "subtitle_language": body.subtitle_language,
+            "subtitle_font_name": body.subtitle_font_name,
+            "subtitle_font_size": body.subtitle_font_size,
+            "subtitle_text_color": body.subtitle_text_color,
+            "subtitle_position": body.subtitle_position,
+            "subtitle_background_opacity": body.subtitle_background_opacity,
             "background_music": body.background_music,
+            "music_volume": body.music_volume,
+            "voiceover_volume": body.voiceover_volume,
+            "duck_music": body.duck_music,
+            "target_platform": norm_platform,
+            "auto_compose": body.auto_compose,
             "scene_count": len(plan.scenes),
         }
-        job, estimate, created = jobs.create_video_job(
-            company_id=company_id,
-            provider="local_animated",
-            model="animated/motion-graphics-v1",
-            generation_mode="animated",
-            prompt=body.prompt,
-            settings=anim_settings,
-            duration_seconds=dur,
-            resolution="720P",
-            cost_approved=True,
-            max_spend_usd=0.0,
-            idempotency_key=body.idempotency_key,
-        )
+        extra_usd, extra_note, approved, cap = 0.0, None, True, 0.0
+        if is_3d and char_costs is not None:
+            # The presenter talks, so it always has a voice (and the mix step must run); captions are drawn
+            # word-by-word inside the picture, so the composer must not burn a second subtitle track.
+            vo_lang = body.voiceover_language if body.voiceover_language in ("en", "ar") else "en"
+            anim_settings.update({
+                "voiceover_language": vo_lang,
+                "auto_compose": True,
+                "subtitle_language": "none",
+                "captions_in_picture": True,
+                "character_gender": char_costs["gender"],
+                "presenter_age": char_costs["age_group"],
+                "voice_gender": char_costs["gender"],
+                "character_pack": char_costs["pack"],
+                "cartoon_character": body.cartoon_character,
+            })
+            extra_usd = float(char_costs["total_usd"])
+            extra_note = char_costs["note"]
+            # Image generation is only charged once (new presenter / new brand sets) and needs approval.
+            approved = bool(body.cost_approved) if char_costs["one_time_usd"] > 0 else True
+            cap = None
+        try:
+            job, estimate, created = jobs.create_video_job(
+                company_id=company_id,
+                provider="local_animated",
+                model="animated/motion-graphics-v1",
+                generation_mode="animated",
+                prompt=effective_prompt,
+                settings=anim_settings,
+                duration_seconds=dur,
+                resolution="720P",
+                cost_approved=approved,
+                max_spend_usd=cap,
+                idempotency_key=body.idempotency_key,
+                extra_cost_usd=extra_usd,
+                extra_cost_note=extra_note,
+            )
+        except CompanyQuotaError as exc:
+            return JSONResponse({"ok": False, "message": str(exc)}, status_code=429)
+        except (SpendApprovalError, SpendLimitExceededError, PricingError) as exc:
+            return JSONResponse({"ok": False, "message": str(exc)}, status_code=400)
         return JSONResponse(
             {
                 "ok": True,
@@ -482,6 +924,190 @@ def create_job(request: Request, body: CreateVideoJobPayload):
                 "job": _serialize_job(job),
                 "cost_estimate": estimate.to_dict(),
                 "scene_plan": plan.to_dict(),
+                **({"character": char_costs} if char_costs else {}),
+            },
+            status_code=201 if created else 200,
+        )
+
+    if body.provider == "openai_video":
+        company = db.get_company(company_id)
+        if not openai_video_configured():
+            return JSONResponse(
+                {"ok": False, "message": "OPENAI_API_KEY is not configured in .env."},
+                status_code=400,
+            )
+        effective_prompt = (body.prompt or "").strip()
+        if not effective_prompt:
+            built = build_video_prompt(
+                company,
+                brief="",
+                generation_mode="animated" if body.video_mode == "animated" else "text_to_video",
+                aspect_ratio=body.aspect_ratio,
+                duration=body.duration or 15,
+                use_ai=False,
+            )
+            effective_prompt = built.get("prompt") or f"{(company or {}).get('company_name') or 'Company'} promotional video"
+        if body.duration_mode == "auto" or body.duration is None:
+            rec = recommend_duration(
+                prompt=effective_prompt,
+                platform=norm_platform,
+                video_mode="animated",
+                voiceover_language=body.voiceover_language,
+            )
+            dur = int(rec["recommended_duration"])
+        else:
+            dur = int(body.duration)
+        if not (5 <= dur <= 60):
+            return JSONResponse({"ok": False, "message": "Duration must be between 5 and 60 seconds."}, status_code=400)
+        if body.aspect_ratio not in ("16:9", "9:16", "1:1"):
+            return JSONResponse({"ok": False, "message": f"Unsupported aspect_ratio '{body.aspect_ratio}'."}, status_code=400)
+        plan = build_ai_video_plan(
+            company=company,
+            prompt=effective_prompt,
+            platform=norm_platform,
+            video_mode=body.video_mode,
+            duration=dur,
+            aspect_ratio=body.aspect_ratio,
+            animation_style=body.animation_style,
+        )
+        oai_settings: dict[str, Any] = {
+            "duration": dur,
+            "resolution": "720P",
+            "aspect_ratio": body.aspect_ratio,
+            "video_mode": body.video_mode,
+            "animation_style": body.animation_style,
+            "visual_theme": body.visual_theme,
+            "voiceover_language": body.voiceover_language,
+            "voiceover_provider": body.voiceover_provider,
+            "voiceover_speed": body.voiceover_speed,
+            "voice_gender": body.voice_gender,
+            "voice_tone": body.voice_tone, "presenter_age": body.presenter_age,
+            "subtitle_language": body.subtitle_language,
+            "subtitle_font_name": body.subtitle_font_name,
+            "subtitle_font_size": body.subtitle_font_size,
+            "subtitle_text_color": body.subtitle_text_color,
+            "subtitle_position": body.subtitle_position,
+            "subtitle_background_opacity": body.subtitle_background_opacity,
+            "background_music": body.background_music,
+            "music_volume": body.music_volume,
+            "voiceover_volume": body.voiceover_volume,
+            "duck_music": body.duck_music,
+            "target_platform": norm_platform,
+            "auto_compose": body.auto_compose,
+        }
+        try:
+            job, estimate, created = jobs.create_video_job(
+                company_id=company_id,
+                provider="openai_video",
+                model=OPENAI_VIDEO_MODEL_ID,
+                generation_mode="text_to_video",
+                prompt=effective_prompt,
+                settings=oai_settings,
+                duration_seconds=dur,
+                resolution="720P",
+                # OpenAI scene videos are paid (images + narration), so require the user's explicit approval.
+                cost_approved=bool(body.cost_approved),
+                max_spend_usd=None,
+                idempotency_key=body.idempotency_key,
+                # Real (estimated) OpenAI cost is now recorded and counted toward the company's daily budget;
+                # the per-job fal cap doesn't apply because this path has no per-second provider billing.
+                enforce_job_cap=False,
+                enforce_company_quota=True,
+            )
+        except CompanyQuotaError as exc:
+            return JSONResponse({"ok": False, "message": str(exc)}, status_code=429)
+        except PricingError as exc:
+            return JSONResponse({"ok": False, "message": str(exc)}, status_code=400)
+        return JSONResponse(
+            {
+                "ok": True,
+                "created": created,
+                "job": _serialize_job(job),
+                "cost_estimate": estimate.to_dict(),
+                "scene_plan": plan,
+            },
+            status_code=201 if created else 200,
+        )
+
+    if body.provider == STOCK_PROVIDER:
+        company = db.get_company(company_id)
+        if not stock_configured():
+            return JSONResponse(
+                {"ok": False, "message": "Realistic stock video requires PIXABAY_API_KEY in .env (free at pixabay.com/api/docs)."},
+                status_code=400,
+            )
+        effective_prompt = (body.prompt or "").strip()
+        if not effective_prompt:
+            built = build_video_prompt(
+                company,
+                brief="",
+                generation_mode="text_to_video",
+                aspect_ratio=body.aspect_ratio,
+                duration=body.duration or 15,
+                use_ai=False,
+            )
+            effective_prompt = built.get("prompt") or f"{(company or {}).get('company_name') or 'Company'} promotional video"
+        if body.duration_mode == "auto" or body.duration is None:
+            rec = recommend_duration(
+                prompt=effective_prompt,
+                platform=norm_platform,
+                video_mode="animated",
+                voiceover_language=body.voiceover_language,
+            )
+            dur = int(rec["recommended_duration"])
+        else:
+            dur = int(body.duration)
+        if not (5 <= dur <= 60):
+            return JSONResponse({"ok": False, "message": "Duration must be between 5 and 60 seconds."}, status_code=400)
+        if body.aspect_ratio not in ("16:9", "9:16", "1:1"):
+            return JSONResponse({"ok": False, "message": f"Unsupported aspect_ratio '{body.aspect_ratio}'."}, status_code=400)
+        stock_settings: dict[str, Any] = {
+            "duration": dur,
+            "resolution": "720P",
+            "aspect_ratio": body.aspect_ratio,
+            "video_mode": "realistic",
+            "voiceover_language": body.voiceover_language,
+            "voiceover_provider": body.voiceover_provider,
+            "voiceover_speed": body.voiceover_speed,
+            "voice_gender": body.voice_gender,
+            "voice_tone": body.voice_tone, "presenter_age": body.presenter_age,
+            "subtitle_language": body.subtitle_language,
+            "subtitle_font_name": body.subtitle_font_name,
+            "subtitle_font_size": body.subtitle_font_size,
+            "subtitle_text_color": body.subtitle_text_color,
+            "subtitle_position": body.subtitle_position,
+            "subtitle_background_opacity": body.subtitle_background_opacity,
+            "background_music": body.background_music,
+            "music_volume": body.music_volume,
+            "voiceover_volume": body.voiceover_volume,
+            "duck_music": body.duck_music,
+            "target_platform": norm_platform,
+            "auto_compose": body.auto_compose,
+        }
+        try:
+            job, estimate, created = jobs.create_video_job(
+                company_id=company_id,
+                provider=STOCK_PROVIDER,
+                model=STOCK_MODEL_ID,
+                generation_mode="text_to_video",
+                prompt=effective_prompt,
+                settings=stock_settings,
+                duration_seconds=dur,
+                resolution="720P",
+                cost_approved=True,
+                max_spend_usd=0.0,
+                idempotency_key=body.idempotency_key,
+            )
+        except CompanyQuotaError as exc:
+            return JSONResponse({"ok": False, "message": str(exc)}, status_code=429)
+        except (SpendApprovalError, SpendLimitExceededError, PricingError) as exc:
+            return JSONResponse({"ok": False, "message": str(exc)}, status_code=400)
+        return JSONResponse(
+            {
+                "ok": True,
+                "created": created,
+                "job": _serialize_job(job),
+                "cost_estimate": estimate.to_dict(),
             },
             status_code=201 if created else 200,
         )
@@ -490,7 +1116,19 @@ def create_job(request: Request, body: CreateVideoJobPayload):
         return JSONResponse({"ok": False, "message": "Unsupported video provider."}, status_code=400)
 
     company = db.get_company(company_id)
-    scene_report = validate_video_scene(company, scene_prompt=body.prompt)
+    effective_prompt = (body.prompt or "").strip()
+    if not effective_prompt:
+        built = build_video_prompt(
+            company,
+            brief="",
+            generation_mode="text_to_video",
+            aspect_ratio=body.aspect_ratio,
+            duration=body.duration or 5,
+            use_ai=False,
+        )
+        effective_prompt = built.get("prompt") or f"{(company or {}).get('company_name') or 'Company'} promotional video"
+
+    scene_report = validate_video_scene(company, scene_prompt=effective_prompt)
     if not scene_report.passed:
         return JSONResponse(
             {
@@ -500,13 +1138,13 @@ def create_job(request: Request, body: CreateVideoJobPayload):
             },
             status_code=400,
         )
-    if body.generation_mode not in ("text_to_video", "image_to_video"):
+    if body.generation_mode not in ("text_to_video", "image_to_video", "talking_avatar"):
         return JSONResponse(
-            {"ok": False, "message": "generation_mode must be text_to_video or image_to_video."},
+            {"ok": False, "message": "generation_mode must be text_to_video, image_to_video, or talking_avatar."},
             status_code=400,
         )
 
-    provider = FalVideoProvider()
+    provider = make_fal_provider()
     try:
         caps = provider.get_capabilities(body.model)
     except VideoValidationError as exc:
@@ -521,21 +1159,59 @@ def create_job(request: Request, body: CreateVideoJobPayload):
             status_code=400,
         )
 
-    duration = body.duration if body.duration is not None else caps.default_duration
-    resolution = body.resolution or caps.default_resolution
-    if duration not in caps.supported_durations:
+    target_duration = body.duration if body.duration is not None else caps.default_duration
+    is_multi_scene = bool(body.multi_scene and body.generation_mode == "text_to_video")
+    scene_count = 1
+    layout = None
+    if is_multi_scene:
+        # The requested length decides how many footage scenes are ordered (same helper as /estimate).
+        if body.duration_mode == "auto" or body.duration is None:
+            target_duration = 15
+        layout = multi_scene_layout(target_duration, caps.supported_durations)
+        target_duration = layout.target_seconds
+        scene_count = layout.scene_count
+    reel_avatar = body.generation_mode == "talking_avatar" and _is_reel_avatar(body.model)
+    if reel_avatar:
+        # The presenter reel narrates and renders the full requested length (parallel avatar chunks), so
+        # it is billed for all of it; never clamp to a 15 s clip and stretch it.
+        if body.duration_mode == "auto":
+            target_duration = 15
+        duration = int(max(5, min(REEL_MAX_SECONDS, round(float(target_duration)))))
+        target_duration = duration
+    elif layout is not None:
+        # Multi-scene commercial: N footage scenes rendered in parallel (bounded) + a branded end card.
+        duration = layout.clip_seconds
+    elif body.duration_mode == "auto":
+        # Auto mode picks 10s when supported (or default) so the video is substantive without overspending
+        preferred = [d for d in caps.supported_durations if d <= 10]
+        duration = max(preferred) if preferred else caps.default_duration
+        target_duration = duration
+    elif body.hybrid_extend:
+        # Use up to 15s of real fal.ai footage when target_duration > 15s (only extend beyond 15s locally)
+        candidates = [d for d in caps.supported_durations if d <= min(15, target_duration)]
+        duration = max(candidates) if candidates else caps.default_duration
+    else:
+        duration = target_duration
+        if duration not in caps.supported_durations:
+            # e.g. a custom 7 s or 12 s request on a model that renders 5/10 s clips: render the longest
+            # supported clip within the target and extend it to the requested length (hybrid mode).
+            fits = [d for d in caps.supported_durations if d <= target_duration]
+            duration = max(fits) if fits else min(caps.supported_durations)
+            body.hybrid_extend = True
+    resolution = _normalize_estimate_resolution(caps, body.resolution)
+    if not reel_avatar and duration not in caps.supported_durations:
         return JSONResponse(
             {"ok": False, "message": f"Unsupported duration {duration}s for {body.model}."},
             status_code=400,
         )
 
-    if body.generation_mode == "text_to_video":
-        if body.aspect_ratio not in caps.supported_aspect_ratios:
+    if body.generation_mode in ("text_to_video", "talking_avatar"):
+        if caps.supported_aspect_ratios and body.aspect_ratio not in caps.supported_aspect_ratios:
             return JSONResponse(
                 {"ok": False, "message": f"Unsupported aspect_ratio '{body.aspect_ratio}'."},
                 status_code=400,
             )
-    else:
+    if body.generation_mode == "image_to_video" or (body.generation_mode == "talking_avatar" and body.source_draft_id):
         if not body.source_draft_id:
             return JSONResponse(
                 {"ok": False, "message": "source_draft_id is required for image_to_video."},
@@ -550,24 +1226,54 @@ def create_job(request: Request, body: CreateVideoJobPayload):
 
     settings: dict[str, Any] = {
         "duration": duration,
+        "target_duration": target_duration,
+        "hybrid_extend": bool(body.hybrid_extend) and not reel_avatar,
+        "multi_scene": is_multi_scene,
+        "scene_count": scene_count,
+        **(
+            {
+                "scene_clip_seconds": layout.clip_seconds,
+                "scene_seconds": layout.scene_seconds,
+                "end_card_seconds": layout.end_card_seconds,
+            }
+            if layout is not None
+            else {}
+        ),
         "resolution": resolution,
         "prompt_enhance": body.prompt_enhance,
         "video_mode": body.video_mode,
         "visual_style": body.visual_style,
         "voiceover_language": body.voiceover_language,
+        "voiceover_provider": body.voiceover_provider,
+        "voiceover_speed": body.voiceover_speed,
         "voice_gender": body.voice_gender,
-        "voice_tone": body.voice_tone,
+        "voice_tone": body.voice_tone, "presenter_age": body.presenter_age,
         "subtitle_language": body.subtitle_language,
+        "subtitle_font_name": body.subtitle_font_name,
+        "subtitle_font_size": body.subtitle_font_size,
+        "subtitle_text_color": body.subtitle_text_color,
+        "subtitle_position": body.subtitle_position,
+        "subtitle_background_opacity": body.subtitle_background_opacity,
         "background_music": body.background_music,
+        "music_volume": body.music_volume,
+        "voiceover_volume": body.voiceover_volume,
+        "duck_music": body.duck_music,
+        "target_platform": norm_platform,
+        "auto_compose": body.auto_compose,
     }
-    if body.generation_mode == "text_to_video":
+    if body.generation_mode in ("text_to_video", "talking_avatar"):
         settings["aspect_ratio"] = body.aspect_ratio
-    else:
+    if body.source_draft_id:
         settings["source_draft_id"] = body.source_draft_id
-        if body.end_image_url:
-            settings["end_image_url"] = body.end_image_url
+    if body.generation_mode == "image_to_video" and body.end_image_url:
+        settings["end_image_url"] = body.end_image_url
     if body.seed is not None:
         settings["seed"] = body.seed
+    extra_cost, extra_note = 0.0, None
+    if body.generation_mode == "talking_avatar":
+        extra_cost, extra_note, b_model, b_res = _presenter_reel_broll(body.model, duration, resolution)
+        if b_model:
+            settings["broll_model"], settings["broll_resolution"] = b_model, b_res
 
     try:
         job, estimate, created = jobs.create_video_job(
@@ -575,14 +1281,20 @@ def create_job(request: Request, body: CreateVideoJobPayload):
             provider=body.provider,
             model=body.model,
             generation_mode=body.generation_mode,
-            prompt=body.prompt,
+            prompt=effective_prompt,
             settings=settings,
             duration_seconds=duration,
             resolution=resolution,
             cost_approved=body.cost_approved,
             max_spend_usd=body.max_spend_usd,
             idempotency_key=body.idempotency_key,
+            scene_count=scene_count,
+            enforce_company_quota=True,
+            extra_cost_usd=extra_cost,
+            extra_cost_note=extra_note,
         )
+    except CompanyQuotaError as exc:
+        return JSONResponse({"ok": False, "message": str(exc)}, status_code=429)
     except (SpendApprovalError, SpendLimitExceededError, PricingError) as exc:
         return JSONResponse({"ok": False, "message": str(exc)}, status_code=400)
 
@@ -658,11 +1370,14 @@ def get_job_media(request: Request, job_id: int, download: int = 0):
     if job["status"] != jobs.STATUS_COMPLETED:
         return JSONResponse({"ok": False, "message": "Video is not ready yet."}, status_code=409)
 
-    assets = [
+    ready_assets = [
         a
         for a in jobs.list_job_assets(job_id, company_id)
-        if a["asset_type"] == "video" and a["status"] == storage.ASSET_READY
+        if a["status"] == storage.ASSET_READY
     ]
+    composed = [a for a in ready_assets if a["asset_type"] == "composed_video"]
+    raw_videos = [a for a in ready_assets if a["asset_type"] == "video"]
+    assets = composed or raw_videos
     if not assets:
         return JSONResponse({"ok": False, "message": "Video file is no longer available."}, status_code=404)
 
@@ -732,6 +1447,12 @@ def generate_job_voiceover(request: Request, job_id: int, body: VoiceoverGenerat
         )
     except VoiceoverError as exc:
         return JSONResponse({"ok": False, "message": str(exc)}, status_code=400)
+    except Exception as exc:  # noqa: BLE001 - network/provider errors must not surface as HTTP 500
+        logger.warning("Voiceover generation failed for job %s: %s", job_id, exc)
+        return JSONResponse(
+            {"ok": False, "message": "The voiceover service didn't respond. Please try again in a moment."},
+            status_code=502,
+        )
 
     return {
         "ok": True,
@@ -823,6 +1544,7 @@ def generate_job_subtitles(request: Request, job_id: int, body: SubtitlesGenerat
             font_size=max(12, min(48, int(body.font_size))),
             position=body.position if body.position in ("bottom", "top", "center") else "bottom",
             background_opacity=max(0.0, min(1.0, float(body.background_opacity))),
+            text_color=body.text_color,
         )
         res = build_subtitles(
             subtitle_language=body.subtitle_language,
@@ -993,6 +1715,7 @@ def compose_job_media(request: Request, job_id: int, body: ComposeJobPayload):
             options=ComposeOptions(
                 aspect_ratio=body.aspect_ratio,
                 music_volume=max(0.0, min(1.0, float(body.music_volume))),
+                voiceover_volume=max(0.0, min(2.0, float(body.voiceover_volume))),
                 duck_music=body.duck_music,
                 fade_seconds=max(0.0, min(2.0, float(body.fade_seconds))),
                 burn_subtitles=body.use_subtitles and sub_path is not None,
@@ -1059,7 +1782,14 @@ def get_social_platforms(request: Request):
     company_id = _require_company_id(request)
     if isinstance(company_id, JSONResponse):
         return company_id
-    return {"ok": True, "platforms": list_company_platforms(company_id)}
+    by_publish_key = {p.get("platform"): p for p in list_company_platforms(company_id)}
+    out = []
+    for cp in content_platforms.all_platforms():
+        if not cp.supports(content_platforms.FORMAT_VIDEO) or cp.publish_key not in by_publish_key:
+            continue
+        # content_platform lets the UI match its own platform key ("linkedin") to this publish target.
+        out.append({**by_publish_key[cp.publish_key], "content_platform": cp.key})
+    return {"ok": True, "platforms": out}
 
 
 @router.post("/social/connections")
@@ -1067,6 +1797,9 @@ def upsert_social_connection(request: Request, body: SocialConnectionPayload):
     company_id = _require_company_id(request)
     if isinstance(company_id, JSONResponse):
         return company_id
+    # Advanced fallback (paste a token). LinkedIn personal and Snapchat can't be connected this way.
+    if body.platform in ("linkedin_personal", "snapchat"):
+        return JSONResponse({"ok": False, "message": "Use the Connect button for this platform."}, status_code=400)
     try:
         conn = save_social_connection(
             company_id=company_id,
@@ -1082,17 +1815,45 @@ def upsert_social_connection(request: Request, body: SocialConnectionPayload):
     return {"ok": True, "connection": conn}
 
 
+@router.delete("/social/connections/{platform}")
+def delete_social_connection(request: Request, platform: str):
+    company_id = _require_company_id(request)
+    if isinstance(company_id, JSONResponse):
+        return company_id
+    # LinkedIn personal is disconnected through /auth/disconnect (it uses the OAuth connection, not this table).
+    from video.social.apps import PLATFORM_APP
+
+    if (
+        platform not in content_platforms.VIDEO_PUBLISH_TARGETS and platform not in PLATFORM_APP
+    ) or platform == "linkedin_personal":
+        return JSONResponse({"ok": False, "message": "Unsupported platform."}, status_code=400)
+    conn = db.connect()
+    try:
+        conn.execute(
+            "DELETE FROM social_connections WHERE company_id = ? AND platform = ?",
+            (company_id, platform),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return {"ok": True, "platform": platform}
+
+
 @router.post("/jobs/{job_id}/publish-check")
 def publish_compatibility_check(request: Request, job_id: int, body: SocialPublishCheckPayload):
     company_id = _require_company_id(request)
     if isinstance(company_id, JSONResponse):
         return company_id
     try:
+        targets = content_platforms.resolve_publish_targets(body.platforms)
+    except content_platforms.UnsupportedPlatformError as exc:
+        return _platform_error(exc)
+    try:
         clean_public_url = _validate_public_https_url(body.public_video_url)
         res = check_publish_compatibility(
             company_id=company_id,
             job_id=job_id,
-            platforms=body.platforms,
+            platforms=targets,
             public_video_url=clean_public_url,
         )
     except (SocialPublishingError, ValueError) as exc:
@@ -1106,6 +1867,10 @@ def publish_video_job(request: Request, job_id: int, body: SocialPublishPayload)
     company_id = _require_company_id(request)
     if isinstance(company_id, JSONResponse):
         return company_id
+    try:
+        targets = content_platforms.resolve_publish_targets(body.platforms)
+    except content_platforms.UnsupportedPlatformError as exc:
+        return _platform_error(exc)
     if not body.confirmed:
         return JSONResponse(
             {"ok": False, "message": "Explicit publishing confirmation is required."},
@@ -1116,7 +1881,7 @@ def publish_video_job(request: Request, job_id: int, body: SocialPublishPayload)
         results = publish_video_to_platforms(
             company_id=company_id,
             job_id=job_id,
-            platforms=body.platforms,
+            platforms=targets,
             caption=body.caption,
             title=body.title,
             public_video_url=clean_public_url,
@@ -1126,6 +1891,21 @@ def publish_video_job(request: Request, job_id: int, body: SocialPublishPayload)
         code = 404 if getattr(exc, "code", "") == "not_found" else 400
         return JSONResponse({"ok": False, "message": str(exc)}, status_code=code)
     return {"ok": True, "results": results}
+
+
+@router.get("/public/{job_id}")
+def public_signed_video(job_id: int, exp: int = 0, sig: str = ""):
+    """Unauthenticated, signed + expiring MP4 download used by Instagram's Graph API (it must fetch the
+    video from a public HTTPS URL). Without a valid signature this returns 404, revealing nothing."""
+    from video.social.service import resolve_public_job_video, verify_public_video_signature
+
+    job = jobs.get_job(job_id)
+    if job is None or not verify_public_video_signature(job_id, int(job["company_id"]), exp, sig):
+        return JSONResponse({"ok": False, "message": "Not found."}, status_code=404)
+    path = resolve_public_job_video(job_id)
+    if path is None:
+        return JSONResponse({"ok": False, "message": "Not found."}, status_code=404)
+    return FileResponse(path, media_type="video/mp4", headers={"Cache-Control": "private, max-age=600"})
 
 
 @router.get("/jobs/{job_id}/publications")

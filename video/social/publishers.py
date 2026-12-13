@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import logging
-import os
 import time
 import urllib.parse
-from pathlib import Path
 from typing import Any
 
 import httpx
@@ -19,6 +17,12 @@ from video.social.base import (
 )
 
 logger = logging.getLogger("postroom.video.social")
+
+
+def _graph() -> str:
+    from video.social.oauth import graph_version  # one Graph API version for login and publishing
+
+    return graph_version()
 
 
 def _raise_for_http(resp: httpx.Response, platform: str) -> None:
@@ -46,6 +50,10 @@ def _raise_for_http(resp: httpx.Response, platform: str) -> None:
     )
 
 
+LINKEDIN_PROCESSING_POLLS = 40
+LINKEDIN_PROCESSING_POLL_SECONDS = 3
+
+
 class LinkedInVideoPublisher:
     """Publishes MP4 videos to LinkedIn personal profiles or organization pages via /rest/videos."""
 
@@ -54,7 +62,9 @@ class LinkedInVideoPublisher:
         self._sleep = sleep_fn
 
     def _headers(self, token: str, *, json_body: bool = True) -> dict[str, str]:
-        version = os.getenv("LINKEDIN_API_VERSION", "202603").strip() or "202603"
+        from linkedin import _version  # one source for the LinkedIn-Version header (image + video posts)
+
+        version = _version()
         h = {
             "Authorization": f"Bearer {token}",
             "LinkedIn-Version": version,
@@ -65,11 +75,13 @@ class LinkedInVideoPublisher:
         return h
 
     def publish_video(self, req: SocialPublishRequest) -> SocialPublishResult:
-        owner = (
-            f"urn:li:organization:{req.account_id}"
-            if self.platform == "linkedin_organization"
-            else f"urn:li:person:{req.account_id}"
-        )
+        account = str(req.account_id or "").strip()
+        if account.startswith("urn:li:"):
+            owner = account  # already a full URN (some OAuth flows store it that way)
+        elif self.platform == "linkedin_organization":
+            owner = f"urn:li:organization:{account}"
+        else:
+            owner = f"urn:li:person:{account}"
         video_bytes = req.video_path.read_bytes()
         size = len(video_bytes)
 
@@ -126,7 +138,8 @@ class LinkedInVideoPublisher:
             _raise_for_http(fin_resp, "LinkedIn finalizeUpload")
 
             encoded_urn = urllib.parse.quote(str(video_urn), safe="")
-            for _ in range(15):
+            # LinkedIn transcodes server-side; a 30-60 s clip usually needs 20-90 s to become AVAILABLE.
+            for _ in range(LINKEDIN_PROCESSING_POLLS):
                 st_resp = client.get(
                     f"https://api.linkedin.com/rest/videos/{encoded_urn}",
                     headers=self._headers(req.access_token, json_body=False),
@@ -138,7 +151,7 @@ class LinkedInVideoPublisher:
                     break
                 if status in ("PROCESSING_FAILED", "FAILED"):
                     raise SocialPublishingError("LinkedIn video processing failed.")
-                self._sleep(2)
+                self._sleep(LINKEDIN_PROCESSING_POLL_SECONDS)
             else:
                 raise SocialPublishingError("LinkedIn video processing timed out.", retryable=True)
 
@@ -175,7 +188,7 @@ class LinkedInVideoPublisher:
 
 
 class FacebookPageVideoPublisher:
-    """Publishes Reels/videos to a Facebook Page via Graph API v22.0."""
+    """Publishes Reels/videos to a Facebook Page via the Graph API (version: META_GRAPH_API_VERSION)."""
 
     platform = "facebook_page"
 
@@ -183,13 +196,13 @@ class FacebookPageVideoPublisher:
         video_bytes = req.video_path.read_bytes()
         with httpx.Client(timeout=120.0) as client:
             start_resp = client.post(
-                f"https://graph.facebook.com/v22.0/{req.account_id}/video_reels",
+                f"https://graph.facebook.com/{_graph()}/{req.account_id}/video_reels",
                 data={"upload_phase": "start", "access_token": req.access_token},
             )
             _raise_for_http(start_resp, "Facebook Page")
             start_data = start_resp.json() or {}
             video_id = start_data.get("video_id")
-            upload_url = start_data.get("upload_url") or f"https://rupload.facebook.com/video-upload/v22.0/{video_id}"
+            upload_url = start_data.get("upload_url") or f"https://rupload.facebook.com/video-upload/{_graph()}/{video_id}"
             if not video_id:
                 raise SocialPublishingError("Facebook Page did not return a video_id.")
 
@@ -206,7 +219,7 @@ class FacebookPageVideoPublisher:
             _raise_for_http(up_resp, "Facebook upload")
 
             fin_resp = client.post(
-                f"https://graph.facebook.com/v22.0/{req.account_id}/video_reels",
+                f"https://graph.facebook.com/{_graph()}/{req.account_id}/video_reels",
                 data={
                     "upload_phase": "finish",
                     "video_id": str(video_id),
@@ -239,7 +252,7 @@ class InstagramReelsPublisher:
             )
         with httpx.Client(timeout=60.0) as client:
             c_resp = client.post(
-                f"https://graph.facebook.com/v22.0/{req.account_id}/media",
+                f"https://graph.facebook.com/{_graph()}/{req.account_id}/media",
                 data={
                     "media_type": "REELS",
                     "video_url": req.public_video_url,
@@ -255,7 +268,7 @@ class InstagramReelsPublisher:
 
             for _ in range(15):
                 st_resp = client.get(
-                    f"https://graph.facebook.com/v22.0/{container_id}",
+                    f"https://graph.facebook.com/{_graph()}/{container_id}",
                     params={"fields": "status_code", "access_token": req.access_token},
                 )
                 _raise_for_http(st_resp, "Instagram status")
@@ -269,7 +282,7 @@ class InstagramReelsPublisher:
                 raise SocialPublishingError("Instagram container processing timed out.", retryable=True)
 
             pub_resp = client.post(
-                f"https://graph.facebook.com/v22.0/{req.account_id}/media_publish",
+                f"https://graph.facebook.com/{_graph()}/{req.account_id}/media_publish",
                 data={"creation_id": str(container_id), "access_token": req.access_token},
             )
             _raise_for_http(pub_resp, "Instagram publish")
@@ -354,7 +367,13 @@ class TikTokVideoPublisher:
                     raise SocialPublishingError("TikTok publishing failed.")
                 self._sleep(2)
             else:
-                raise SocialPublishingError("TikTok publishing status timed out.", retryable=True)
+                # The upload was accepted; TikTok may still finish publishing it. Retrying would duplicate.
+                raise SocialPublishingError(
+                    "TikTok accepted the upload but did not confirm publishing in time. Check the TikTok app "
+                    "before posting again.",
+                    retryable=False,
+                    code="unconfirmed",
+                )
 
             warnings: tuple[str, ...] = ()
             if privacy == "SELF_ONLY":
@@ -367,8 +386,20 @@ class TikTokVideoPublisher:
             )
 
 
+def _x_data(resp: httpx.Response) -> dict[str, Any]:
+    """X v2 media responses wrap the payload in "data"; older responses were flat."""
+    body = resp.json() or {}
+    inner = body.get("data")
+    return inner if isinstance(inner, dict) else body
+
+
 class TwitterXVideoPublisher:
-    """Publishes videos via X API v2 chunked media upload + POST /2/tweets."""
+    """Publishes videos via X API v2 chunked media upload + POST /2/tweets.
+
+    The command=INIT/APPEND/FINALIZE form of /2/media/upload is retired; the dedicated
+    initialize / {id}/append / {id}/finalize endpoints replace it (STATUS is still a GET on /2/media/upload).
+    Docs: https://docs.x.com/x-api/media/quickstart/media-upload-chunked
+    """
 
     platform = "twitter_x"
 
@@ -380,41 +411,33 @@ class TwitterXVideoPublisher:
         size = len(video_bytes)
         auth_header = {"Authorization": f"Bearer {req.access_token}"}
         chunk_size = 4 * 1024 * 1024
+        base = "https://api.x.com/2/media/upload"
 
         with httpx.Client(timeout=120.0) as client:
             init_resp = client.post(
-                "https://api.x.com/2/media/upload",
-                headers=auth_header,
-                data={
-                    "command": "INIT",
-                    "total_bytes": str(size),
-                    "media_type": "video/mp4",
-                    "media_category": "tweet_video",
-                },
+                f"{base}/initialize",
+                headers={**auth_header, "Content-Type": "application/json"},
+                json={"media_type": "video/mp4", "total_bytes": size, "media_category": "tweet_video"},
             )
-            _raise_for_http(init_resp, "X media INIT")
-            init_json = init_resp.json() or {}
-            media_id = str(init_json.get("media_id_string") or init_json.get("media_id") or "")
+            _raise_for_http(init_resp, "X media initialize")
+            init_json = _x_data(init_resp)
+            media_id = str(init_json.get("id") or init_json.get("media_id_string") or init_json.get("media_id") or "")
             if not media_id:
-                raise SocialPublishingError("X media INIT did not return a media_id.")
+                raise SocialPublishingError("X media initialize did not return a media id.")
 
             for idx, offset in enumerate(range(0, size, chunk_size)):
                 part = video_bytes[offset : offset + chunk_size]
                 app_resp = client.post(
-                    "https://api.x.com/2/media/upload",
+                    f"{base}/{media_id}/append",
                     headers=auth_header,
-                    data={"command": "APPEND", "media_id": media_id, "segment_index": str(idx)},
-                    files={"media": ("chunk.mp4", part, "video/mp4")},
+                    data={"segment_index": str(idx)},
+                    files={"media": ("chunk.mp4", part, "application/octet-stream")},
                 )
-                _raise_for_http(app_resp, "X media APPEND")
+                _raise_for_http(app_resp, "X media append")
 
-            fin_resp = client.post(
-                "https://api.x.com/2/media/upload",
-                headers=auth_header,
-                data={"command": "FINALIZE", "media_id": media_id},
-            )
-            _raise_for_http(fin_resp, "X media FINALIZE")
-            proc_info = (fin_resp.json() or {}).get("processing_info") or {}
+            fin_resp = client.post(f"{base}/{media_id}/finalize", headers=auth_header)
+            _raise_for_http(fin_resp, "X media finalize")
+            proc_info = _x_data(fin_resp).get("processing_info") or {}
             state = str(proc_info.get("state") or "succeeded").lower()
 
             for _ in range(15):
@@ -430,7 +453,7 @@ class TwitterXVideoPublisher:
                     params={"command": "STATUS", "media_id": media_id},
                 )
                 _raise_for_http(st_resp, "X media STATUS")
-                proc_info = (st_resp.json() or {}).get("processing_info") or {}
+                proc_info = _x_data(st_resp).get("processing_info") or {}
                 state = str(proc_info.get("state") or "").lower()
             else:
                 raise SocialPublishingError("X video processing timed out.", retryable=True)

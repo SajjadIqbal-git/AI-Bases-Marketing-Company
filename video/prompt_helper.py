@@ -32,7 +32,7 @@ def build_video_prompt(
 
     scene_core = clean_brief
     if use_ai:
-        provider = ai_provider if ai_provider in ("coral", "openai", "gemini") else "openai"
+        provider = generate.normalize_provider(ai_provider)
         model = generate.default_model(provider)
         client = generate.chat_client(provider)
         sys_msg = (

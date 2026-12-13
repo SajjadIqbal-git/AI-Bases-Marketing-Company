@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Postroom 3D scene</title>
+<style>html,body{margin:0;padding:0;overflow:hidden;background:#000}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": { "three": "./vendor/three.module.min.js", "three/addons/": "./vendor/addons/" } }
+</script>
+</head>
+<body>
+<script type="module">
+  window.addEventListener("error", (e) => { window.__error = String(e.message || e); });
+  import("./scene.js").then(() => { window.__ready = true; })
+    .catch((e) => { window.__error = String(e && e.stack || e); });
+</script>
+</body>
+</html>

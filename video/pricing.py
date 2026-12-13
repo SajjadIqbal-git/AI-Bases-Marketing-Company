@@ -77,6 +77,61 @@ DEFAULT_MODEL_PRICING: dict[str, ModelPricingConfig] = {
             "Indicative reference rate only; actual provider billing may differ.",
         ),
     ),
+    "fal-ai/ltx-video": ModelPricingConfig(
+        provider="fal",
+        model="fal-ai/ltx-video",
+        rates_per_second_usd={
+            "480P": 0.004,
+            "720P": 0.004,
+        },
+        default_resolution="720P",
+        duration_buffer_seconds=0.0,
+        notes=(
+            "Ultra-low-cost fal.ai LTX Video (~$0.02 per 5-second clip).",
+            "Indicative reference rate only; actual provider billing may differ.",
+        ),
+    ),
+    "fal-ai/kling-video/ai-avatar/v2/standard": ModelPricingConfig(
+        provider="fal",
+        model="fal-ai/kling-video/ai-avatar/v2/standard",
+        rates_per_second_usd={
+            "720P": 0.0562,
+        },
+        default_resolution="720P",
+        duration_buffer_seconds=0.0,
+        notes=(
+            "Kling AI Avatar v2 Standard (~$0.0562/s = ~$0.28 per 5s talking character with lip-sync & gestures).",
+            "Indicative reference rate only; actual provider billing may differ.",
+        ),
+    ),
+    "fal-ai/kling-video/ai-avatar/v2/pro": ModelPricingConfig(
+        provider="fal",
+        model="fal-ai/kling-video/ai-avatar/v2/pro",
+        rates_per_second_usd={
+            "720P": 0.115,
+        },
+        default_resolution="720P",
+        duration_buffer_seconds=0.0,
+        notes=(
+            "Kling AI Avatar v2 Pro (~$0.115/s per fal.ai model page) - highest lip-sync/gesture realism.",
+            "Indicative reference rate only; actual provider billing may differ.",
+        ),
+    ),
+    "minimax/h3-max/lip-sync/image-to-video": ModelPricingConfig(
+        provider="fal",
+        model="minimax/h3-max/lip-sync/image-to-video",
+        rates_per_second_usd={
+            "480P": 0.05,
+            "768P": 0.08,
+            "1080P": 0.16,
+        },
+        default_resolution="768P",
+        duration_buffer_seconds=0.0,
+        notes=(
+            "MiniMax H3 Max Lip Sync (~$0.08/s at 768P per fal.ai model page; x1.2 above 15 s) - presenter renders in ~20 s.",
+            "Indicative reference rate only; actual provider billing may differ.",
+        ),
+    ),
     "animated/motion-graphics-v1": ModelPricingConfig(
         provider="local_animated",
         model="animated/motion-graphics-v1",
@@ -88,7 +143,54 @@ DEFAULT_MODEL_PRICING: dict[str, ModelPricingConfig] = {
         duration_buffer_seconds=0.0,
         notes=("Local Pillow + FFmpeg animated rendering; $0.00 external API cost.",),
     ),
+    "stock/realistic-v1": ModelPricingConfig(
+        provider="stock",
+        model="stock/realistic-v1",
+        rates_per_second_usd={
+            "720P": 0.0,
+            "1080P": 0.0,
+        },
+        default_resolution="720P",
+        duration_buffer_seconds=0.0,
+        notes=("Free Pixabay stock video API + local FFmpeg composition; $0.00 API cost.",),
+    ),
+    "openai/ai-scene-video-v1": ModelPricingConfig(
+        provider="openai_video",
+        model="openai/ai-scene-video-v1",
+        # Previously $0.00, so these real OpenAI image/TTS/LLM charges were invisible to spend tracking.
+        # ~1 medium gpt-image per ~5s of video + narration + script LLM ~= $0.012 per output second.
+        rates_per_second_usd={
+            "720P": 0.012,
+            "1080P": 0.012,
+        },
+        default_resolution="720P",
+        duration_buffer_seconds=0.0,
+        notes=(
+            "Custom OpenAI scene images + narration + FFmpeg motion composition.",
+            "Approximate: ~1 medium-quality image per 5s plus TTS and script tokens; actual OpenAI billing may differ.",
+        ),
+    ),
 }
+
+
+class CompanyQuotaError(PricingError):
+    """Raised when a company exceeds its daily spend or concurrent-job allowance."""
+
+
+def company_daily_spend_limit_usd() -> float:
+    raw = os.getenv("VIDEO_DAILY_SPEND_LIMIT_USD", "25").strip()
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        return 25.0
+
+
+def company_max_active_jobs() -> int:
+    raw = os.getenv("VIDEO_MAX_ACTIVE_JOBS_PER_COMPANY", "3").strip()
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return 3
 
 
 @dataclass(frozen=True)
@@ -134,7 +236,10 @@ def _load_pricing_overrides() -> dict[str, dict[str, float]]:
     overrides: dict[str, dict[str, float]] = {}
     for model_id, res_map in parsed.items():
         if isinstance(res_map, dict):
-            overrides[str(model_id)] = {str(k): float(v) for k, v in res_map.items()}
+            try:
+                overrides[str(model_id)] = {str(k): float(v) for k, v in res_map.items()}
+            except (TypeError, ValueError) as exc:
+                raise PricingError(f"Invalid rate in VIDEO_PRICING_OVERRIDES_JSON for {model_id}: {exc}") from exc
     return overrides
 
 
@@ -152,6 +257,7 @@ def get_model_pricing(model: str) -> ModelPricingConfig:
         model=base.model,
         rates_per_second_usd=merged_rates,
         default_resolution=base.default_resolution,
+        duration_buffer_seconds=base.duration_buffer_seconds,
         notes=base.notes + ("Pricing rate overridden by VIDEO_PRICING_OVERRIDES_JSON.",),
     )
 
@@ -164,7 +270,11 @@ def estimate_cost(
     scene_count: int = 1,
     max_spend_usd: float | None = None,
     verified_rate_per_second_usd: float | None = None,
+    extra_usd: float = 0.0,
+    extra_note: str | None = None,
 ) -> CostEstimate:
+    """Estimate a job's cost. ``extra_usd`` adds companion renders billed with the job (e.g. the B-roll
+    cutaways of a presenter reel) so approval and the spend cap cover everything the job orders."""
     if duration_seconds <= 0:
         raise PricingError("duration_seconds must be greater than 0")
     if scene_count < 1:
@@ -198,8 +308,17 @@ def estimate_cost(
         is_verified = False
         assumptions = cfg.notes
 
-    total = round(rate * billable_upper * int(scene_count), 4)
-    limit = round(float(max_spend_usd if max_spend_usd is not None else default_max_spend_usd()), 4)
+    extra = max(0.0, float(extra_usd or 0.0))
+    if extra > 0:
+        assumptions = (*assumptions, extra_note or f"Includes ${extra:.3f} of companion renders.")
+    if cfg.provider == "fal" and os.getenv("VIDEO_TEST_MODE", "false").strip().lower() in ("1", "true", "yes", "on"):
+        # Free test mode renders sample footage locally: nothing is sent to (or billed by) fal.ai.
+        rate, extra = 0.0, 0.0
+        assumptions = (*assumptions, "Test mode: sample footage rendered locally, no fal.ai charge.")
+    total = round(rate * billable_upper * int(scene_count) + extra, 4)
+    # A caller/client-supplied limit may only LOWER the server cap (VIDEO_MAX_SPEND_USD), never raise it.
+    server_cap = float(default_max_spend_usd())
+    limit = round(min(float(max_spend_usd), server_cap) if max_spend_usd is not None else server_cap, 4)
     return CostEstimate(
         provider=cfg.provider,
         model=cfg.model,
@@ -215,6 +334,74 @@ def estimate_cost(
         is_verified_live_price=is_verified,
         assumptions=assumptions,
     )
+
+
+# ---------------------------------------------------------------------------------------------------
+# Realistic multi-scene layout: the single source of truth for what a multi-scene job orders.
+# The /estimate endpoint, job creation (approval + spend caps) and the worker all use it, so the price
+# the user approves is exactly the footage the job requests.
+# ---------------------------------------------------------------------------------------------------
+
+MULTI_SCENE_MIN_SECONDS = 10
+MULTI_SCENE_MAX_SECONDS = 60
+MULTI_SCENE_CLIP_SECONDS = 5  # text-to-video models look best (and cut most dynamically) at 5 s
+MULTI_SCENE_END_CARD_FROM_SECONDS = 20  # shorter videos are all footage, no branded end card
+
+
+@dataclass(frozen=True)
+class MultiSceneLayout:
+    target_seconds: int
+    scene_count: int
+    clip_seconds: int  # length ordered (and billed) per scene
+    scene_seconds: float  # length each scene is shown (clip trimmed when shorter)
+    end_card_seconds: int  # locally rendered branded end card ($0)
+
+    @property
+    def footage_seconds(self) -> float:
+        return round(self.scene_count * self.scene_seconds, 3)
+
+    def to_dict(self) -> dict[str, Any]:
+        data = asdict(self)
+        data["footage_seconds"] = self.footage_seconds
+        return data
+
+
+def multi_scene_layout(
+    target_seconds: float | int | None, supported_durations: tuple[int, ...] | list[int] | None = None
+) -> MultiSceneLayout:
+    """How a realistic multi-scene video of ``target_seconds`` is built.
+
+    * >= 20 s: N parallel 5 s footage scenes + a 5-9 s branded end card, N = (target - 5) // 5
+      (20 s -> 3 scenes, 30 s -> 5, 45 s -> 8, 60 s -> 11).
+    * 10-19 s: 2-3 scenes and no end card; each scene is ordered at the next whole second and trimmed.
+    The produced video always runs exactly ``target_seconds`` (the end card may be extended locally,
+    for free, only when the narration runs long).
+    """
+    supported = tuple(int(d) for d in (supported_durations or range(5, 16)))
+    try:
+        t = int(round(float(target_seconds if target_seconds is not None else 15)))
+    except (TypeError, ValueError):
+        t = 15
+    t = max(MULTI_SCENE_MIN_SECONDS, min(MULTI_SCENE_MAX_SECONDS, t))
+    base = MULTI_SCENE_CLIP_SECONDS if MULTI_SCENE_CLIP_SECONDS in supported else min(supported)
+    if t < MULTI_SCENE_END_CARD_FROM_SECONDS:
+        n = 2 if t < 15 else 3
+        clip = -(-t // n)  # ceil
+        if clip not in supported:
+            # e.g. a model that only renders 5 s clips: more, shorter (trimmed) scenes.
+            n = -(-t // base)
+            clip = base
+        return MultiSceneLayout(t, n, clip, round(t / n, 3), 0)
+    n = (t - base) // base
+    return MultiSceneLayout(t, n, base, float(base), t - n * base)
+
+
+def scene_concurrency() -> int:
+    """How many footage scenes are rendered at once (bounded so long videos don't flood the provider)."""
+    try:
+        return max(1, min(8, int(os.getenv("VIDEO_SCENE_CONCURRENCY", "4"))))
+    except ValueError:
+        return 4
 
 
 def validate_spend_limit(estimate: CostEstimate, *, approved: bool) -> None:

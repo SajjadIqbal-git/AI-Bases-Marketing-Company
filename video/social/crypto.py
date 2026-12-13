@@ -26,6 +26,9 @@ def _key_material() -> str:
     session_secret = os.getenv("SESSION_SECRET", "").strip()
     if session_secret:
         return session_secret
+    if os.getenv("APP_ENV", "").strip().lower() == "production":
+        # The dev fallback is a constant string in this repo: anyone could decrypt stored tokens with it.
+        raise RuntimeError("Set TOKEN_ENCRYPTION_KEY (or SESSION_SECRET) before storing OAuth tokens in production.")
     logger.warning(
         "TOKEN_ENCRYPTION_KEY and SESSION_SECRET are unset; using ephemeral dev fallback key."
     )
