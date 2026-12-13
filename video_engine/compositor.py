@@ -83,7 +83,7 @@ def export_platform_versions(src: Path, out_dir: Path, *, platforms: list[str] |
             continue
         dest = out_dir / f"{src.stem}_{tw}x{th}.mp4"
         subprocess.run([ffmpeg_exe(), "-v", "error", "-y", "-i", str(src), "-vf",
-                        f"scale={tw}:{th}:flags=lanczos,setsar=1", "-c:v", "libx264", "-preset", "medium", "-crf", "18",
+                        f"scale={tw}:{th}:flags=lanczos,setsar=1", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
                         "-threads", str(limits().ffmpeg_threads), "-profile:v", "high", "-pix_fmt", "yuv420p", "-r", "30",
                         "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-movflags", "+faststart", str(dest)],
                        check=True, timeout=900)

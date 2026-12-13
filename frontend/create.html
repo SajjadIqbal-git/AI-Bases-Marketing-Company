@@ -433,6 +433,10 @@
             <label class="caption-label">Caption and hashtags
               <textarea id="publishCaption" rows="4" maxlength="3000" placeholder="Caption for this platform"></textarea>
             </label>
+            <div class="actions" style="margin-top:0.35rem; align-items:center;">
+              <button type="button" id="nextCaptionBtn" class="ghost" hidden>Try another caption</button>
+              <span id="captionSourceHint" class="hint" hidden></span>
+            </div>
             <div id="publishStatusArea" class="hint"></div>
             {% if linkedin_page_name %}
             <label id="linkedinAsRow" class="caption-label" hidden>Post on LinkedIn as
@@ -486,6 +490,8 @@ let selectedJobId = null;
 let platformsCache = [];
 let lastPlan = null;
 let lastAutoCaption = "";
+let captionOptions = [];
+let captionOptionIdx = 0;
 let openaiVideoReady = false;
 let falVideoReady = false;
 let freeMode = false; // server VIDEO_FREE_MODE=1: every style is made by the free engine at $0
@@ -1039,8 +1045,12 @@ function renderJob(job) {
     $("activeJobInfo").style.whiteSpace = "pre-line";
     const cap = $("publishCaption");
     if (!cap.value.trim()) {
-      cap.value = (lastPlan && lastPlan.platform_caption) || (job.prompt || "").slice(0, 280);
-      lastAutoCaption = cap.value;
+      if (lastPlan && lastPlan.platform_caption) {
+        cap.value = lastPlan.platform_caption;
+        lastAutoCaption = cap.value;
+      } else {
+        fetchPlan(false);
+      }
     }
     syncPublishState();
   } else if (job.status === "COMPLETED") {
@@ -1218,6 +1228,19 @@ async function fetchPlan(applyDuration) {
   // Never overwrite a caption the user wrote or edited; only replace an empty or AI-written one.
   const cap = $("publishCaption");
   const planCaption = d.plan.platform_caption || "";
+  captionOptions = Array.isArray(d.plan.caption_options) && d.plan.caption_options.length
+    ? d.plan.caption_options
+    : (planCaption ? [planCaption] : []);
+  captionOptionIdx = 0;
+  const nextBtn = $("nextCaptionBtn");
+  if (nextBtn) nextBtn.hidden = captionOptions.length < 2;
+  const srcHint = $("captionSourceHint");
+  if (srcHint) {
+    srcHint.textContent = d.plan.caption_detected
+      ? "Detected caption from your brief."
+      : (captionOptions.length > 1 ? `Option 1 of ${captionOptions.length} (generated with hashtags).` : "");
+    srcHint.hidden = !srcHint.textContent;
+  }
   if (planCaption && (!cap.value.trim() || cap.value === lastAutoCaption)) {
     cap.value = planCaption;
     lastAutoCaption = planCaption;
@@ -1450,6 +1473,18 @@ $("cancelJobBtn").addEventListener("click", async (e) => {
 });
 
 $("publishCaption").addEventListener("input", () => { lastAutoCaption = ""; });
+$("nextCaptionBtn")?.addEventListener("click", () => {
+  if (!captionOptions.length) return;
+  captionOptionIdx = (captionOptionIdx + 1) % captionOptions.length;
+  const nextCap = captionOptions[captionOptionIdx];
+  $("publishCaption").value = nextCap;
+  lastAutoCaption = nextCap;
+  const srcHint = $("captionSourceHint");
+  if (srcHint) {
+    srcHint.textContent = `Option ${captionOptionIdx + 1} of ${captionOptions.length}`;
+    srcHint.hidden = false;
+  }
+});
 
 $("publishVideoBtn").addEventListener("click", async (ev) => {
   if (!selectedJobId) return;
