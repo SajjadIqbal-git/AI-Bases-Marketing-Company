@@ -1,5 +1,6 @@
-Project: Postroom, a company-aware LinkedIn post demo.
-Stack: FastAPI (main.py, port 8000) serves HTML and CSS from frontend/. No Streamlit in the demo path.
-Flow: company registers a brand profile -> login -> Generate (no topic field) writes a short caption with CoralBricks or OpenAI and an image with OpenAI -> post to the connected personal LinkedIn profile (urn:li:person).
+Project: Postroom, a company-aware social content studio (LinkedIn image + video, Facebook, Instagram, TikTok, X video).
+Stack: FastAPI (main.py, port 8000) serves Jinja templates and CSS from frontend/. Video jobs run in video/worker.py.
+Flow: company registers a brand profile -> login -> /create -> pick a platform (and Image or Video for LinkedIn) -> OpenAI writes the caption/script and renders the image; fal.ai renders video -> review -> publish.
+Platforms: video/platforms.py is the single registry of platforms, their formats and publish targets. Do not hard-code platform lists elsewhere.
 Auth: app login is email and password in SQLite. LinkedIn OAuth scopes openid profile w_member_social, redirect http://localhost:8000/auth/callback.
-Secrets come from .env via python-dotenv. Never hardcode keys. Coral and OpenAI keys stay in separate variables.
+Secrets come from .env via python-dotenv. Never hardcode keys.

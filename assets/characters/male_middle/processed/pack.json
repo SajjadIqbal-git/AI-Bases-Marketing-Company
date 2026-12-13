@@ -1,0 +1,52 @@
+{
+ "version": 1,
+ "key": "male_middle",
+ "size": [
+  1344,
+  1584
+ ],
+ "mouth_box": [
+  576,
+  360,
+  785,
+  557
+ ],
+ "eye_box": [
+  513,
+  206,
+  859,
+  322
+ ],
+ "mouth_center": [
+  680.6,
+  459.3
+ ],
+ "eye_center": [
+  686.9,
+  264.6
+ ],
+ "head_top": 98,
+ "poses": {
+  "point_left": {
+   "diff": 4.87
+  },
+  "point_right": {
+   "diff": 6.25
+  },
+  "explain": {
+   "diff": 7.5
+  },
+  "wave": {
+   "diff": 6.42
+  },
+  "count": {
+   "diff": 4.57
+  },
+  "welcome": {
+   "diff": 6.04
+  },
+  "thumbs": {
+   "diff": 7.51
+  }
+ }
+}

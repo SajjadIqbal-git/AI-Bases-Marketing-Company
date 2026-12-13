@@ -16,12 +16,11 @@ from guidelines.prompt_builder import ImagePromptPlan, build_image_prompt
 from guidelines.quality_validator import QualityReport, validate_image_bytes, validate_prompt
 from guidelines.visual_styles import resolve_linkedin_format
 
+#: Text providers, in order of preference. OpenAI is the default everywhere.
+PROVIDERS: tuple[str, ...] = ("openai", "gemini")
+DEFAULT_PROVIDER = "openai"
+
 _FALLBACK_MODELS: dict[str, list[str]] = {
-    "coral": [
-        "deepseek-v4.1-flash",
-        "deepseek-v4.1-flash-fast",
-        "deepseek-v4.1-flash-value",
-    ],
     "openai": [
         "gpt-4o",
         "gpt-4o-mini",
@@ -35,7 +34,6 @@ _FALLBACK_MODELS: dict[str, list[str]] = {
     ],
 }
 _MODEL_ENV_KEYS = {
-    "coral": "CORAL_MODELS",
     "openai": "OPENAI_MODELS",
     "gemini": "GEMINI_MODELS",
 }
@@ -46,14 +44,20 @@ _FALLBACK_IMAGE_MODELS = {
 }
 
 
+def normalize_provider(provider: str | None) -> str:
+    """Map any unknown or retired provider name (old drafts may carry one) to the default."""
+    value = (provider or "").strip().lower()
+    return value if value in PROVIDERS else DEFAULT_PROVIDER
+
+
 def models_for(provider: str) -> list[str]:
-    key = _MODEL_ENV_KEYS.get(provider, "CORAL_MODELS")
-    raw = os.getenv(key, "").strip()
+    provider = normalize_provider(provider)
+    raw = os.getenv(_MODEL_ENV_KEYS[provider], "").strip()
     if raw:
         items = [item.strip() for item in raw.split(",") if item.strip()]
         if items:
             return items
-    return list(_FALLBACK_MODELS.get(provider, _FALLBACK_MODELS["coral"]))
+    return list(_FALLBACK_MODELS[provider])
 
 
 def default_model(provider: str) -> str:
@@ -86,7 +90,7 @@ def provider_for_model(model: str) -> str:
         return "openai"
     if model in models_for("gemini") or model.startswith("gemini-"):
         return "gemini"
-    return "coral"
+    return DEFAULT_PROVIDER
 
 
 def resolve_model(provider: str, model: str | None) -> str:
@@ -97,12 +101,8 @@ def resolve_model(provider: str, model: str | None) -> str:
 
 
 def chat_client(provider: str) -> OpenAI:
-    if provider == "coral":
-        key = os.getenv("CORAL_API_KEY", "").strip()
-        if not key:
-            raise GenerationError("CORAL_API_KEY is not set in .env")
-        base = os.getenv("CORAL_BASE_URL", "").strip() or "https://inference.coralbricks.ai/v1"
-        return OpenAI(api_key=key, base_url=base.rstrip("/"), timeout=120)
+    # Bounded timeouts: the SDK default (2 retries x 120s) could hold a request ~6 minutes.
+    provider = normalize_provider(provider)
     if provider == "gemini":
         key = os.getenv("GEMINI_API_KEY", "").strip()
         if not key:
@@ -111,11 +111,11 @@ def chat_client(provider: str) -> OpenAI:
             os.getenv("GEMINI_BASE_URL", "").strip()
             or "https://generativelanguage.googleapis.com/v1beta/openai/"
         )
-        return OpenAI(api_key=key, base_url=base.rstrip("/") + "/", timeout=120)
+        return OpenAI(api_key=key, base_url=base.rstrip("/") + "/", timeout=60, max_retries=1)
     key = os.getenv("OPENAI_API_KEY", "").strip()
     if not key:
         raise GenerationError("OPENAI_API_KEY is not set in .env")
-    return OpenAI(api_key=key, timeout=120)
+    return OpenAI(api_key=key, timeout=60, max_retries=1)
 
 
 def _profile_block(company: dict[str, Any]) -> str:
@@ -411,7 +411,7 @@ def render_image_bytes(
             os.getenv("GEMINI_BASE_URL", "").strip()
             or "https://generativelanguage.googleapis.com/v1beta/openai/"
         )
-        client = OpenAI(api_key=key, base_url=base.rstrip("/") + "/", timeout=180)
+        client = OpenAI(api_key=key, base_url=base.rstrip("/") + "/", timeout=150, max_retries=1)
         kwargs: dict[str, Any] = {
             "model": image_model("gemini"),
             "prompt": prompt,
@@ -423,7 +423,8 @@ def render_image_bytes(
         key = os.getenv("OPENAI_API_KEY", "").strip()
         if not key:
             raise GenerationError("OPENAI_API_KEY is not set, so the image cannot be created")
-        client = OpenAI(api_key=key, timeout=180)
+        # One retry only: each image retry after a server-side timeout can be billed again.
+        client = OpenAI(api_key=key, timeout=150, max_retries=1)
         kwargs = {
             "model": image_model("openai"),
             "prompt": prompt,

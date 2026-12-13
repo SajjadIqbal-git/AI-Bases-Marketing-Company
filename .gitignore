@@ -1,9 +1,36 @@
+# Secrets and local environment (.env.example IS tracked)
 .env
-.data/
+.env.*
+!.env.example
 venv/
 __pycache__/
 *.pyc
+.pytest_cache/
 logs/
 backups/
 *.bat
 web.config
+# Editor / assistant state
+.claude/
+# Test suite: kept locally, not committed
+tests/
+# Local databases, models and media that must never be committed (may contain hashes/tokens or client footage)
+.data/
+*.db
+assets/presenters/
+# Downloaded model files (scripts\setup_free_video.ps1 -WithPiper fetches the Piper voices)
+assets/voices/
+# Generated videos and their side files (samples/ and anything rendered at the repo root)
+samples/
+/*.mp4
+/*_platforms/
+/*_captions.md
+/*_captions.json
+/*_captions.txt
+/*_timeline.json
+/*_credits.txt
+/*.ass
+/*.srt
+# Temporary render / download files
+*.studio3d.tmp.*
+*.part

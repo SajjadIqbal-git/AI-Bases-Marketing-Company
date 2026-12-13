@@ -1,0 +1,124 @@
+{% extends "base.html" %}
+{% from "_icons.html" import ui_icon %}
+{% block body %}
+{% include "nav.html" %}
+<main class="page-wrap">
+  <header class="page-head">
+    <div>
+      <h1>Content History</h1>
+      <p class="lede">Review and download your images and videos. Videos are kept for 24 hours, so download anything you want to keep.</p>
+    </div>
+    <div class="page-head-actions">
+      <a href="/create" class="primary">{{ ui_icon("create", 16) }}Create content</a>
+    </div>
+  </header>
+
+  <div class="toolbar">
+    <div class="filter-bar" id="historyFilters" role="toolbar" aria-label="Filter content">
+      <button type="button" class="filter-pill active" aria-pressed="true" data-filter="all">All</button>
+      <button type="button" class="filter-pill" aria-pressed="false" data-filter="type:image">Images</button>
+      <button type="button" class="filter-pill" aria-pressed="false" data-filter="type:video">Videos</button>
+      <span class="filter-sep" aria-hidden="true"></span>
+      <button type="button" class="filter-pill" aria-pressed="false" data-filter="plat:linkedin">LinkedIn</button>
+      <button type="button" class="filter-pill" aria-pressed="false" data-filter="plat:facebook_page">Facebook</button>
+      <button type="button" class="filter-pill" aria-pressed="false" data-filter="plat:instagram_reels">Instagram</button>
+      <button type="button" class="filter-pill" aria-pressed="false" data-filter="plat:tiktok">TikTok</button>
+      <button type="button" class="filter-pill" aria-pressed="false" data-filter="plat:twitter_x">X (Twitter)</button>
+    </div>
+    <p class="hint" id="historyCount" aria-live="polite">{{ image_items|length + video_items|length }} {{ "item" if (image_items|length + video_items|length) == 1 else "items" }}</p>
+  </div>
+
+  <div class="job-list content-table" id="historyList">
+    {% for d in image_items %}
+    <article class="job-item history-row" data-type="image" data-platform="linkedin">
+      <div class="row-thumb {{ '' if d.image_url else 'is-empty' }}">
+        {% if d.image_url %}
+        <img src="{{ d.image_url }}" alt="{{ d.alt_text or ('LinkedIn image #' ~ d.id) }}" loading="lazy">
+        {% else %}
+        {{ ui_icon("image", 22) }}
+        {% endif %}
+      </div>
+      <div class="row-main">
+        <strong>LinkedIn image post #{{ d.id }}</strong>
+        <p class="hint">Created {{ d.created_label }}</p>
+        {% if d.caption %}
+        <p class="row-text">{{ d.caption[:200] }}{% if d.caption|length > 200 %}…{% endif %}</p>
+        {% endif %}
+      </div>
+      <div class="row-status"><span class="status-pill {{ 'ok' if d.linkedin_post_id else '' }}">{{ d.status_label }}</span></div>
+      {% if d.image_url %}
+      <div class="row-actions actions">
+        <a href="{{ d.image_url }}" target="_blank" rel="noopener" class="ghost">Open</a>
+        <a href="{{ d.image_url }}?download=1" class="primary">Download image</a>
+      </div>
+      {% endif %}
+    </article>
+    {% endfor %}
+
+    {% for item in video_items %}
+    <article class="job-item history-row" data-type="video" data-platform="{{ item.target_platform or 'facebook_page' }}">
+      <div class="row-thumb">
+        {% if item.media_url and item.status == "COMPLETED" %}
+        <video src="{{ item.media_url }}#t=0.5" preload="metadata" muted playsinline aria-hidden="true" tabindex="-1"></video>
+        {% else %}
+        {{ ui_icon("video", 22) }}
+        {% endif %}
+      </div>
+      <div class="row-main">
+        <strong>{{ item.platform_label }} {{ "animated video" if item.generation_mode == "animated" else ("presenter video" if item.generation_mode == "talking_avatar" else "video") }} #{{ item.id }}</strong>
+        <p class="hint">Created {{ item.created_label }}{% if item.duration %}, {{ item.duration }} seconds{% endif %}. {{ item.publish_summary }}.</p>
+        {% if item.prompt %}
+        <p class="row-text">{{ item.prompt[:200] }}{% if item.prompt|length > 200 %}…{% endif %}</p>
+        {% endif %}
+        {% if not (item.media_url and item.status == "COMPLETED") and item.error_message %}
+        <p class="row-text row-error">{{ item.error_message }}</p>
+        {% endif %}
+      </div>
+      <div class="row-status"><span class="status-pill {{ 'ok' if item.status == 'COMPLETED' else ('err' if item.status in ('FAILED', 'EXPIRED', 'CANCELLED') else 'warn') }}">{{ item.status_label }}</span></div>
+      {% if item.media_url and item.status == "COMPLETED" %}
+      <div class="row-actions actions">
+        <a href="{{ item.media_url }}" target="_blank" rel="noopener" class="ghost">Watch</a>
+        <a href="{{ item.media_url }}?download=1" class="primary">Download MP4</a>
+      </div>
+      {% endif %}
+    </article>
+    {% endfor %}
+
+    {% if image_items or video_items %}
+    <p class="filter-empty" id="historyFilterEmpty" hidden>Nothing matches this filter. Choose All to see everything.</p>
+    {% else %}
+    <div class="empty-state">
+      {{ ui_icon("history", 28) }}
+      <h2>Nothing here yet</h2>
+      <p>Images and videos you generate are listed here, with downloads and publishing status.</p>
+      <div class="actions"><a href="/create" class="primary">Create your first post</a></div>
+    </div>
+    {% endif %}
+  </div>
+</main>
+
+<script>
+document.querySelectorAll("#historyFilters .filter-pill").forEach(btn => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll("#historyFilters .filter-pill").forEach(b => {
+      b.classList.remove("active");
+      b.setAttribute("aria-pressed", "false");
+    });
+    btn.classList.add("active");
+    btn.setAttribute("aria-pressed", "true");
+    const f = btn.dataset.filter;
+    let shown = 0;
+    document.querySelectorAll("#historyList .history-row").forEach(row => {
+      if (f === "all") row.hidden = false;
+      else if (f.startsWith("type:")) row.hidden = row.dataset.type !== f.slice(5);
+      else if (f.startsWith("plat:")) row.hidden = row.dataset.platform !== f.slice(5);
+      if (!row.hidden) shown += 1;
+    });
+    const count = document.getElementById("historyCount");
+    if (count) count.textContent = `${shown} ${shown === 1 ? "item" : "items"}`;
+    const empty = document.getElementById("historyFilterEmpty");
+    if (empty) empty.hidden = shown > 0;
+  });
+});
+</script>
+{% endblock %}

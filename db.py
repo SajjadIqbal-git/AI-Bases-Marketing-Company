@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -60,6 +61,129 @@ CREATE TABLE IF NOT EXISTS drafts (
 );
 
 CREATE INDEX IF NOT EXISTS idx_drafts_company ON drafts(company_id, id DESC);
+
+CREATE TABLE IF NOT EXISTS video_jobs (
+    id INTEGER PRIMARY KEY,
+    company_id INTEGER NOT NULL,
+    idempotency_key TEXT,
+    provider TEXT NOT NULL,
+    model TEXT NOT NULL,
+    generation_mode TEXT NOT NULL,
+    prompt TEXT NOT NULL,
+    settings_json TEXT NOT NULL,
+    estimated_cost_usd REAL NOT NULL,
+    actual_cost_usd REAL,
+    cost_approved INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL,
+    worker_id TEXT,
+    claimed_at TEXT,
+    provider_request_id TEXT,
+    uploaded_urls_json TEXT,
+    attempt_count INTEGER NOT NULL DEFAULT 0,
+    max_attempts INTEGER NOT NULL DEFAULT 3,
+    next_retry_at TEXT,
+    error_code TEXT,
+    error_message TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    expires_at TEXT,
+    completed_at TEXT,
+    FOREIGN KEY (company_id) REFERENCES companies(id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_video_jobs_company ON video_jobs(company_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_video_jobs_status ON video_jobs(status, next_retry_at, id ASC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_video_jobs_idempotency
+    ON video_jobs(company_id, idempotency_key)
+    WHERE idempotency_key IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS video_assets (
+    id INTEGER PRIMARY KEY,
+    job_id INTEGER NOT NULL,
+    company_id INTEGER NOT NULL,
+    asset_type TEXT NOT NULL,
+    storage_key TEXT NOT NULL,
+    content_type TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL DEFAULT 0,
+    sha256 TEXT,
+    status TEXT NOT NULL,
+    expires_at TEXT,
+    delete_attempts INTEGER NOT NULL DEFAULT 0,
+    deleted_at TEXT,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (job_id) REFERENCES video_jobs(id),
+    FOREIGN KEY (company_id) REFERENCES companies(id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_video_assets_job ON video_assets(job_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_video_assets_status_exp ON video_assets(status, expires_at);
+
+CREATE TABLE IF NOT EXISTS social_connections (
+    id INTEGER PRIMARY KEY,
+    company_id INTEGER NOT NULL,
+    platform TEXT NOT NULL,
+    account_id TEXT NOT NULL,
+    account_name TEXT,
+    access_token_enc TEXT NOT NULL,
+    refresh_token_enc TEXT,
+    scopes TEXT,
+    expires_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (company_id) REFERENCES companies(id),
+    UNIQUE(company_id, platform, account_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_social_conn_company ON social_connections(company_id, platform);
+
+CREATE TABLE IF NOT EXISTS video_publications (
+    id INTEGER PRIMARY KEY,
+    job_id INTEGER NOT NULL,
+    company_id INTEGER NOT NULL,
+    platform TEXT NOT NULL,
+    idempotency_key TEXT,
+    caption TEXT,
+    status TEXT NOT NULL,
+    platform_post_id TEXT,
+    platform_post_url TEXT,
+    warnings_json TEXT,
+    error_message TEXT,
+    attempt_count INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    published_at TEXT,
+    FOREIGN KEY (job_id) REFERENCES video_jobs(id),
+    FOREIGN KEY (company_id) REFERENCES companies(id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_video_pub_job ON video_publications(job_id, platform, id DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_video_pub_idempotency
+    ON video_publications(company_id, job_id, platform, idempotency_key)
+    WHERE idempotency_key IS NOT NULL;
+
+-- Developer-app credentials for each social platform (one row per app: linkedin, meta, tiktok, x).
+-- Entered by a workspace admin on the Platform setup page; the secret is AES-256-GCM encrypted.
+CREATE TABLE IF NOT EXISTS platform_apps (
+    app TEXT PRIMARY KEY,
+    client_id TEXT NOT NULL,
+    client_secret_enc TEXT NOT NULL,
+    secret_last4 TEXT,
+    redirect_uri TEXT,
+    extra_json TEXT,
+    updated_by INTEGER,
+    updated_at TEXT NOT NULL
+);
+
+-- OAuth results that need a choice from the user (which Facebook Page / LinkedIn Page to connect).
+-- payload_enc holds the candidate accounts *with their tokens*, encrypted; it expires after 30 minutes.
+CREATE TABLE IF NOT EXISTS oauth_pending (
+    company_id INTEGER NOT NULL,
+    app TEXT NOT NULL,
+    payload_enc TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (company_id, app),
+    FOREIGN KEY (company_id) REFERENCES companies(id)
+);
 """
 
 def _now() -> str:
@@ -68,11 +192,21 @@ def _now() -> str:
 
 def connect() -> sqlite3.Connection:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, timeout=30.0)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout = 30000")
     conn.execute("PRAGMA foreign_keys = ON")
     key = str(DB_PATH.resolve())
     if key not in _ready:
+        # journal_mode is persistent in the database file, so set it once per
+        # process. Re-issuing it on every connect needs an exclusive lock and
+        # raised "database is locked" under concurrent worker/web traffic.
+        journal_mode = os.getenv("SQLITE_JOURNAL_MODE", "WAL").strip().upper()
+        if journal_mode in ("WAL", "DELETE", "TRUNCATE", "PERSIST") and str(DB_PATH) != ":memory:":
+            try:
+                conn.execute(f"PRAGMA journal_mode = {journal_mode}")
+            except sqlite3.OperationalError:
+                pass  # another connection holds a lock; the mode is already set or will be next start
         conn.executescript(SCHEMA)
         _migrate(conn)
         _ready.add(key)
@@ -112,6 +246,50 @@ def _migrate(conn: sqlite3.Connection) -> None:
     for col, sql in migrations.items():
         if col not in columns:
             conn.execute(sql)
+    _migrate_social(conn)
+
+
+def _add_columns(conn: sqlite3.Connection, table: str, columns: dict[str, str]) -> set[str]:
+    """Add missing columns; returns the names that were added."""
+    existing = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+    added: set[str] = set()
+    for col, decl in columns.items():
+        if col not in existing:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
+            added.add(col)
+    return added
+
+
+def _migrate_social(conn: sqlite3.Connection) -> None:
+    # Admin concept: one admin manages the platform apps. On an existing database the oldest company
+    # (lowest id) becomes the admin; on a new database the first company to register does (create_company).
+    if "is_admin" in _add_columns(conn, "companies", {"is_admin": "INTEGER NOT NULL DEFAULT 0"}):
+        conn.execute("UPDATE companies SET is_admin = 1 WHERE id = (SELECT MIN(id) FROM companies)")
+    # OAuth state now remembers which platform it belongs to, the PKCE verifier (encrypted), and where
+    # to send the user afterwards.
+    _add_columns(
+        conn,
+        "oauth_states",
+        {"platform": "TEXT NOT NULL DEFAULT 'linkedin'", "code_verifier_enc": "TEXT", "return_to": "TEXT"},
+    )
+    # Connection health: 'connected' or 'needs_reconnect' (token refresh failed / token expired).
+    _add_columns(
+        conn,
+        "social_connections",
+        {"status": "TEXT NOT NULL DEFAULT 'connected'", "status_message": "TEXT", "refresh_expires_at": "TEXT"},
+    )
+    _add_columns(
+        conn,
+        "linkedin_connections",
+        {
+            "refresh_token": "TEXT",
+            "expires_at": "TEXT",
+            "refresh_expires_at": "TEXT",
+            "scopes": "TEXT",
+            "status": "TEXT NOT NULL DEFAULT 'connected'",
+            "status_message": "TEXT",
+        },
+    )
 
 
 def _company_from_row(row: sqlite3.Row | None, *, include_secret: bool = False) -> dict[str, Any] | None:
@@ -141,8 +319,10 @@ def create_company(
             """
             INSERT INTO companies (
                 email, password_hash, company_name, what_they_do, audience,
-                offer, proof, voice, brand_colors, website, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                offer, proof, voice, brand_colors, website, created_at, is_admin
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                      -- The first company ever registered becomes the workspace admin.
+                      CASE WHEN EXISTS (SELECT 1 FROM companies WHERE is_admin = 1) THEN 0 ELSE 1 END)
             """,
             (
                 email,
@@ -217,24 +397,146 @@ def update_company(
         )
 
 
-def save_oauth_state(state: str, company_id: int) -> None:
+def is_admin(company_id: int | None) -> bool:
+    if not company_id:
+        return False
+    with session() as conn:
+        row = conn.execute("SELECT is_admin FROM companies WHERE id = ?", (int(company_id),)).fetchone()
+    return bool(row and row["is_admin"])
+
+
+def save_oauth_state(
+    state: str,
+    company_id: int,
+    *,
+    platform: str = "linkedin",
+    code_verifier: str | None = None,
+    return_to: str | None = None,
+) -> None:
     with session() as conn:
         conn.execute(
-            "INSERT INTO oauth_states (state, company_id, created_at) VALUES (?, ?, ?)",
-            (state, company_id, _now()),
+            """
+            INSERT INTO oauth_states (state, company_id, created_at, platform, code_verifier_enc, return_to)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                state,
+                company_id,
+                _now(),
+                platform,
+                _encrypt_secret(code_verifier) if code_verifier else None,
+                return_to,
+            ),
         )
 
 
-def pop_oauth_state(state: str) -> int | None:
+OAUTH_STATE_TTL_SECONDS = 600
+
+
+def pop_oauth_state(state: str, *, max_age_seconds: int = OAUTH_STATE_TTL_SECONDS) -> int | None:
+    """Atomically consume an OAuth state. Expired states (default 10 minutes) are rejected and purged."""
+    record = pop_oauth_state_record(state, max_age_seconds=max_age_seconds)
+    return int(record["company_id"]) if record else None
+
+
+def pop_oauth_state_record(state: str, *, max_age_seconds: int = OAUTH_STATE_TTL_SECONDS) -> dict[str, Any] | None:
+    """Consume an OAuth state; returns company_id, platform, code_verifier (decrypted) and return_to,
+    or None when the state is unknown, already used, or older than max_age_seconds."""
+    from datetime import datetime, timezone
+
     with session() as conn:
         row = conn.execute(
-            "SELECT company_id FROM oauth_states WHERE state = ?",
+            "SELECT company_id, created_at, platform, code_verifier_enc, return_to FROM oauth_states WHERE state = ?",
             (state,),
         ).fetchone()
-        conn.execute("DELETE FROM oauth_states WHERE state = ?", (state,))
-    if row is None:
+        cur = conn.execute("DELETE FROM oauth_states WHERE state = ?", (state,))
+        # Opportunistic purge so the table cannot grow without bound.
+        try:
+            conn.execute(
+                "DELETE FROM oauth_states WHERE created_at < datetime('now', ?)",
+                (f"-{int(max_age_seconds)} seconds",),
+            )
+        except Exception:  # noqa: BLE001
+            pass
+    if row is None or cur.rowcount != 1:
         return None
-    return int(row["company_id"])
+    try:
+        created = datetime.fromisoformat(str(row["created_at"]).replace("Z", "+00:00"))
+        if created.tzinfo is None:
+            created = created.replace(tzinfo=timezone.utc)
+        if (datetime.now(timezone.utc) - created).total_seconds() > max_age_seconds:
+            return None
+    except (TypeError, ValueError):
+        return None
+    verifier_enc = str(row["code_verifier_enc"] or "")
+    return {
+        "company_id": int(row["company_id"]),
+        "platform": str(row["platform"] or "linkedin"),
+        "code_verifier": _decrypt_secret(verifier_enc) if verifier_enc else "",
+        "return_to": str(row["return_to"] or ""),
+    }
+
+
+PUBLISH_UNCONFIRMED = "PUBLISH_UNCONFIRMED"
+
+
+def claim_draft_for_publish(draft_id: int, company_id: int) -> bool:
+    """Atomically mark a draft PUBLISHING. Returns False if it is already published or in flight,
+    which prevents double posts from double-clicks, resubmits, or concurrent requests.
+    Expired/deleted images can't be claimed (the cleanup task may be deleting them right now)."""
+    with session() as conn:
+        cur = conn.execute(
+            """
+            UPDATE drafts SET image_status = 'PUBLISHING'
+            WHERE id = ? AND company_id = ?
+              AND COALESCE(linkedin_post_id, '') = ''
+              AND COALESCE(image_status, '') NOT IN ('PUBLISHING', 'EXPIRED', 'DELETED', 'PUBLISH_UNCONFIRMED')
+            """,
+            (draft_id, company_id),
+        )
+    return cur.rowcount == 1
+
+
+def recover_stuck_publishing() -> int:
+    """A crash/restart during a LinkedIn publish leaves the draft PUBLISHING forever. We don't know if the
+    post went out, so flag it PUBLISH_UNCONFIRMED: the user is asked to check LinkedIn before re-posting."""
+    with session() as conn:
+        cur = conn.execute(
+            "UPDATE drafts SET image_status = ? WHERE image_status = 'PUBLISHING' AND COALESCE(linkedin_post_id, '') = ''",
+            (PUBLISH_UNCONFIRMED,),
+        )
+    return int(cur.rowcount or 0)
+
+
+def acknowledge_unconfirmed_publish(draft_id: int, company_id: int) -> bool:
+    """User has seen the 'check LinkedIn first' warning: allow exactly one more publish attempt."""
+    with session() as conn:
+        cur = conn.execute(
+            "UPDATE drafts SET image_status = 'UPLOADED' WHERE id = ? AND company_id = ? AND image_status = ?",
+            (draft_id, company_id, PUBLISH_UNCONFIRMED),
+        )
+    return cur.rowcount == 1
+
+
+def _encrypt_secret(value: str) -> str:
+    from video.social.crypto import encrypt_token
+
+    return encrypt_token(value)
+
+
+def _decrypt_secret(value: str) -> str:
+    """Decrypt a stored token. Legacy plaintext rows (pre-encryption) are returned as-is."""
+    if not value:
+        return ""
+    if not (value.startswith("v2:") or value.startswith("v1:")):
+        return value
+    from video.social.crypto import decrypt_token
+
+    try:
+        return decrypt_token(value)
+    except ValueError:
+        # Key rotated / SESSION_SECRET changed: treat as disconnected so the UI asks to reconnect.
+        return ""
 
 
 def save_linkedin(
@@ -244,20 +546,77 @@ def save_linkedin(
     member_sub: str | None,
     display_name: str | None,
     email: str | None,
+    refresh_token: str | None = None,
+    expires_at: str | None = None,
+    refresh_expires_at: str | None = None,
+    scopes: str | None = None,
 ) -> None:
     with session() as conn:
         conn.execute(
             """
             INSERT INTO linkedin_connections (
-                company_id, access_token, member_sub, display_name, email
-            ) VALUES (?, ?, ?, ?, ?)
+                company_id, access_token, member_sub, display_name, email,
+                refresh_token, expires_at, refresh_expires_at, scopes, status, status_message
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'connected', NULL)
             ON CONFLICT(company_id) DO UPDATE SET
                 access_token = excluded.access_token,
                 member_sub = excluded.member_sub,
                 display_name = excluded.display_name,
-                email = excluded.email
+                email = excluded.email,
+                refresh_token = excluded.refresh_token,
+                expires_at = excluded.expires_at,
+                refresh_expires_at = excluded.refresh_expires_at,
+                scopes = excluded.scopes,
+                status = 'connected',
+                status_message = NULL
             """,
-            (company_id, access_token, member_sub, display_name, email),
+            # Encrypted at rest (AES-256-GCM): a leaked app.db/backup no longer exposes live LinkedIn tokens.
+            (
+                company_id,
+                _encrypt_secret(access_token),
+                member_sub,
+                display_name,
+                email,
+                _encrypt_secret(refresh_token) if refresh_token else None,
+                expires_at,
+                refresh_expires_at,
+                scopes,
+            ),
+        )
+
+
+def update_linkedin_tokens(
+    company_id: int,
+    *,
+    access_token: str,
+    refresh_token: str | None,
+    expires_at: str | None,
+    refresh_expires_at: str | None = None,
+) -> None:
+    """Store a refreshed LinkedIn token pair (keeps the old refresh token if none was returned)."""
+    with session() as conn:
+        conn.execute(
+            """
+            UPDATE linkedin_connections
+            SET access_token = ?, refresh_token = COALESCE(?, refresh_token), expires_at = ?,
+                refresh_expires_at = COALESCE(?, refresh_expires_at), status = 'connected', status_message = NULL
+            WHERE company_id = ?
+            """,
+            (
+                _encrypt_secret(access_token),
+                _encrypt_secret(refresh_token) if refresh_token else None,
+                expires_at,
+                refresh_expires_at,
+                company_id,
+            ),
+        )
+
+
+def mark_linkedin_needs_reconnect(company_id: int, message: str) -> None:
+    with session() as conn:
+        conn.execute(
+            "UPDATE linkedin_connections SET status = 'needs_reconnect', status_message = ? WHERE company_id = ?",
+            (message[:500], company_id),
         )
 
 
@@ -267,7 +626,23 @@ def get_linkedin(company_id: int) -> dict[str, Any] | None:
             "SELECT * FROM linkedin_connections WHERE company_id = ?",
             (company_id,),
         ).fetchone()
-    return dict(row) if row else None
+    if not row:
+        return None
+    data = dict(row)
+    stored = str(data.get("access_token") or "")
+    data["access_token"] = _decrypt_secret(stored)
+    data["refresh_token"] = _decrypt_secret(str(data.get("refresh_token") or ""))
+    if stored and data["access_token"] and not stored.startswith("v2:"):
+        # One-time migration of legacy plaintext / v1 rows to v2 ciphertext.
+        try:
+            with session() as conn:
+                conn.execute(
+                    "UPDATE linkedin_connections SET access_token = ? WHERE company_id = ? AND access_token = ?",
+                    (_encrypt_secret(data["access_token"]), company_id, stored),
+                )
+        except sqlite3.Error:
+            pass
+    return data
 
 
 def clear_linkedin(company_id: int) -> None:
@@ -287,6 +662,20 @@ def latest_draft(company_id: int) -> dict[str, Any] | None:
             (company_id,),
         ).fetchone()
     return _draft_from_row(row)
+
+
+def list_drafts(company_id: int, limit: int = 25) -> list[dict[str, Any]]:
+    with session() as conn:
+        rows = conn.execute(
+            """
+            SELECT * FROM drafts
+            WHERE company_id = ?
+            ORDER BY id DESC
+            LIMIT ?
+            """,
+            (company_id, max(1, min(100, int(limit)))),
+        ).fetchall()
+    return [d for r in rows if (d := _draft_from_row(r)) is not None]
 
 
 def get_draft(draft_id: int, company_id: int) -> dict[str, Any] | None:
@@ -440,6 +829,23 @@ def list_active_image_keys() -> set[str]:
     return {str(row["image_key"]) for row in rows}
 
 
+def claim_image_for_expiry(draft_id: int, company_id: int, image_key: str, image_path: str, now_iso: str) -> bool:
+    """Atomically move an expired image to EXPIRED, only if it is still expired, not being published,
+    and still the same file (the user may have regenerated it since the cleanup query ran)."""
+    with session() as conn:
+        cur = conn.execute(
+            """
+            UPDATE drafts SET image_status = 'EXPIRED'
+            WHERE id = ? AND company_id = ?
+              AND image_expires_at IS NOT NULL AND image_expires_at <= ?
+              AND COALESCE(image_status, '') NOT IN ('PUBLISHING', 'DELETED')
+              AND COALESCE(image_key, '') = ? AND COALESCE(image_path, '') = ?
+            """,
+            (draft_id, company_id, now_iso, image_key or "", image_path or ""),
+        )
+    return cur.rowcount == 1
+
+
 def mark_image_deleted(draft_id: int, company_id: int) -> None:
     with session() as conn:
         conn.execute(
@@ -449,7 +855,7 @@ def mark_image_deleted(draft_id: int, company_id: int) -> None:
                 image_path = NULL,
                 image_key = NULL,
                 image_deleted_at = ?
-            WHERE id = ? AND company_id = ?
+            WHERE id = ? AND company_id = ? AND image_status = 'EXPIRED'
             """,
             (_now(), draft_id, company_id),
         )
