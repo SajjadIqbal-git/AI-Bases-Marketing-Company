@@ -1005,6 +1005,85 @@ class VideoWorker:
                 retryable=False,
             )
 
+    def _process_free_engine_job(self, job: dict[str, Any]) -> str:
+        """$0 video from the free engine (``video_engine``): realistic footage, or a talking 2D / 3D character.
+
+        The engine writes the finished MP4 itself (voice, word-by-word captions, music), so the composer's
+        post-processing is skipped. A retry resumes from the plan and voice saved in the job folder."""
+        from pathlib import Path
+
+        from video_engine.errors import FreeVideoError
+        from video_engine.pipeline import render_scene_video
+
+        job_id = int(job["id"])
+        company_id = int(job["company_id"])
+        settings = job.get("settings") or {}
+        if not jobs.mark_submitting(job_id):
+            return jobs.finalize_lost_claim(job_id)
+        _is_cancelled = self._cancel_checker(job_id, min_interval=0.0)
+        company = db.get_company(company_id)
+        style = str(settings.get("engine_style") or "2d")
+        lang = str(settings.get("voiceover_language") or "en")
+        lang = lang if lang in ("en", "ar") else "en"
+        character = str(settings.get("character") or "male")
+        music: Path | None = None
+        music_name = Path(str(settings.get("background_music") or "none")).name  # a bare file name only
+        if music_name and music_name != "none":
+            candidate = Path(__file__).resolve().parent.parent / "assets" / "music" / music_name
+            music = candidate if candidate.is_file() else None
+        dest_key, dest_path = self.storage.asset_path(job_id, "output.mp4")
+        job_dir = self.storage.job_dir(job_id)
+        try:
+            jobs.mark_downloading(job_id)
+            if _is_cancelled():
+                jobs.mark_cancelled(job_id, "Cancelled by user.")
+                return jobs.STATUS_CANCELLED
+            res = render_scene_video(
+                company=company,
+                brief=str(job.get("prompt") or ""),
+                output_path=Path(dest_path),
+                aspect_ratio=str(settings.get("aspect_ratio") or "9:16"),
+                seconds=float(settings.get("duration") or 20),
+                language=lang,
+                voice_gender=character,
+                style=style,
+                character=character,
+                work_dir=job_dir / "free_work",
+                music=music,
+            )
+            if _is_cancelled():
+                jobs.mark_cancelled(job_id, "Cancelled by user.")
+                return jobs.STATUS_CANCELLED
+            try:
+                (job_dir / f"spoken_script_{lang}.txt").write_text(res.script, encoding="utf-8")
+            except OSError:
+                pass
+            if res.style != style:
+                logger.warning("Free engine job %s: %s style unavailable, rendered as %s", job_id, style, res.style)
+            size_bytes, sha256 = storage.validate_video_file(res.path)
+            jobs.create_video_asset(
+                job_id=job_id,
+                company_id=company_id,
+                asset_type="video",
+                storage_key=dest_key,
+                content_type="video/mp4",
+                size_bytes=size_bytes,
+                sha256=sha256,
+            )
+            return jobs.mark_completed(job_id, actual_cost_usd=0.0)
+        except FreeVideoError as exc:
+            return jobs.mark_failed_or_retry(
+                job_id, error_code="free_engine_error", error_message=str(exc), retryable=True,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("Free engine job %s failed: %s", job_id, exc)
+            return jobs.mark_failed_or_retry(
+                job_id,
+                error_code="free_engine_error",
+                error_message=f"The free video couldn't be made: {exc}",
+                retryable=False,
+            )
+
     def _process_stock_job(self, job: dict[str, Any]) -> str:
         from video.providers.stock_provider import StockVideoProvider
 
@@ -2326,6 +2405,8 @@ class VideoWorker:
 
             if reel.reel_enabled():
                 return self._process_presenter_reel_job(job)
+        if job.get("provider") == "free_engine":
+            return self._process_free_engine_job(job)
         if job.get("provider") == "openai_video":
             return self._process_openai_video_job(job)
         if job.get("generation_mode") == "animated":

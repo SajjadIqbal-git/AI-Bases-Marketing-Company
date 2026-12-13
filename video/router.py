@@ -434,12 +434,15 @@ def get_capabilities(request: Request):
             }
         )
     from video.providers.test_mode_provider import test_mode_enabled
+    from video.voiceover import free_mode
 
+    free = free_mode()
     test_mode = test_mode_enabled()
-    fal_ok = test_mode or bool(os.getenv("FAL_KEY", "").strip())
-    openai_vid_ok = openai_video_configured()
+    # Free mode: every style is made by the free video engine, so paid providers are never offered.
+    fal_ok = not free and (test_mode or bool(os.getenv("FAL_KEY", "").strip()))
+    openai_vid_ok = not free and openai_video_configured()
     stock_ok = stock_configured()
-    realistic_ok = fal_ok or stock_ok
+    realistic_ok = free or fal_ok or stock_ok
     local_tts_ok, local_tts_reason = check_voiceover_runtime()
     music_dir = Path(__file__).resolve().parent.parent / "assets" / "music"
     music_tracks = []
@@ -458,6 +461,8 @@ def get_capabilities(request: Request):
         "worker_online": worker_is_online,
         # Free test mode: fal.ai is replaced by locally rendered sample footage; nothing is charged.
         "test_mode": test_mode,
+        # Free mode (VIDEO_FREE_MODE=1): realistic, presenter and animated videos all cost $0.
+        "free_mode": free,
         "modes": {
             "realistic": {
                 "available": True,
@@ -465,17 +470,19 @@ def get_capabilities(request: Request):
                 "fal_configured": fal_ok,
                 "openai_video_configured": openai_vid_ok,
                 "stock_configured": stock_ok,
-                "provider": "fal" if fal_ok else ("openai_video" if openai_vid_ok else STOCK_PROVIDER),
-                "models": models_payload,
+                "provider": FREE_ENGINE_PROVIDER if free else (
+                    "fal" if fal_ok else ("openai_video" if openai_vid_ok else STOCK_PROVIDER)),
+                "models": [] if free else models_payload,
             },
+            "presenter": {"available": free or fal_ok, "free": free},
             "animated": {
                 "available": True,
                 "configured": True,
-                "model": "animated/motion-graphics-v1",
+                "model": FREE_ENGINE_MODEL if free else "animated/motion-graphics-v1",
                 "supported_durations": list(SUPPORTED_ANIMATED_DURATIONS),
                 "supported_aspect_ratios": list(SUPPORTED_ANIMATED_ASPECTS),
                 "animation_styles": [
-                    {"key": k, "label": v} for k, v in ANIMATION_STYLES.items()
+                    {"key": k, "label": v} for k, v in (FREE_ANIMATION_STYLES if free else ANIMATION_STYLES).items()
                 ],
                 # Cartoon presenter style: an anime-style Saudi character with lip sync, gestures and a moving
                 # illustrated office, rendered locally at no cost (voiceover provider costs are unchanged).
@@ -512,6 +519,13 @@ def estimate_video_cost(request: Request, body: EstimateCostPayload):
     company_id = _require_company_id(request)
     if isinstance(company_id, JSONResponse):
         return company_id
+
+    from video.voiceover import free_mode
+
+    if free_mode():
+        # Every video is made by the free engine in free mode: nothing is ever charged.
+        est = estimate_cost(FREE_ENGINE_MODEL, resolution="720P", duration_seconds=float(max(1, body.duration)))
+        return {"ok": True, "estimate": est.to_dict(), "broll_clips": 0, "free_mode": True}
 
     if body.model == OPENAI_VIDEO_MODEL_ID:
         if not 5 <= body.duration <= 60:
@@ -567,6 +581,33 @@ def estimate_video_cost(request: Request, body: EstimateCostPayload):
 
 
 REEL_MAX_SECONDS = 60
+
+# The free video engine (video_engine): script + voice on free tiers, everything rendered on this server.
+FREE_ENGINE_PROVIDER = "free_engine"
+FREE_ENGINE_MODEL = "free/scene-video-v1"
+# Animated styles offered in free mode: both are a talking, gesturing character over moving sets.
+FREE_ANIMATION_STYLES: dict[str, str] = {
+    "anim_2d": "2D animated character",
+    "anim_3d": "3D animated character",
+}
+
+
+def free_engine_style(video_mode: str, generation_mode: str, animation_style: str) -> str:
+    """Which free-engine style ("realistic" | "2d" | "3d") a Create-page request maps to.
+
+    Talking presenter -> 3D character presenter. Animated -> 3D for the 3D choices, otherwise 2D (the old
+    motion-graphics styles had no character, so they now get the 2D character). Everything else -> realistic."""
+    if generation_mode == "talking_avatar":
+        return "3d"
+    if video_mode == "animated" or generation_mode == "animated":
+        return "3d" if animation_style in ("anim_3d", CHARACTER_3D_STYLE) else "2d"
+    return "realistic"
+
+
+def _free_character(cartoon_character: str, voice_gender: str) -> str:
+    if cartoon_character in ("male", "female"):
+        return cartoon_character
+    return voice_gender if voice_gender in ("male", "female") else "male"
 
 
 class CharacterEstimatePayload(BaseModel):
@@ -764,6 +805,67 @@ def list_jobs(request: Request):
     return {"ok": True, "jobs": payload}
 
 
+def _create_free_engine_job(company_id: int, norm_platform: str, body: CreateVideoJobPayload) -> JSONResponse:
+    """Queue a $0 video for the free engine (realistic footage, 2D or 3D character)."""
+    company = db.get_company(company_id)
+    style = free_engine_style(body.video_mode, body.generation_mode, body.animation_style)
+    effective_prompt = (body.prompt or "").strip()
+    if not effective_prompt:
+        built = build_video_prompt(company, brief="", generation_mode="text_to_video",
+                                   aspect_ratio=body.aspect_ratio, duration=body.duration or 20, use_ai=False)
+        effective_prompt = built.get("prompt") or f"{(company or {}).get('company_name') or 'Company'} promotional video"
+    if body.duration_mode == "auto" or body.duration is None:
+        rec = recommend_duration(prompt=effective_prompt, platform=norm_platform, video_mode="animated",
+                                 voiceover_language=body.voiceover_language)
+        dur = int(rec["recommended_duration"])
+    else:
+        dur = int(body.duration)
+    if not (5 <= dur <= 60):
+        return JSONResponse({"ok": False, "message": "Duration must be between 5 and 60 seconds."}, status_code=400)
+    if body.aspect_ratio not in ("16:9", "9:16", "1:1"):
+        return JSONResponse({"ok": False, "message": f"Unsupported aspect ratio '{body.aspect_ratio}'."}, status_code=400)
+    lang = body.voiceover_language if body.voiceover_language in ("en", "ar") else (
+        "ar" if body.subtitle_language == "ar" else "en")
+    character = _free_character(body.cartoon_character, body.voice_gender)
+    settings: dict[str, Any] = {
+        "duration": dur,
+        "resolution": "720P",
+        "aspect_ratio": body.aspect_ratio,
+        "video_mode": "animated" if style in ("2d", "3d") else "realistic",
+        "engine_style": style,
+        "character": character,
+        "voiceover_language": lang,  # the engine always narrates (the timing and captions follow the voice)
+        "voice_gender": character,  # the narrator is the character on screen
+        "background_music": body.background_music,
+        "target_platform": norm_platform,
+        "captions_in_picture": True,
+        "requested_style": body.generation_mode if body.generation_mode == "talking_avatar" else body.video_mode,
+    }
+    try:
+        job, estimate, created = jobs.create_video_job(
+            company_id=company_id,
+            provider=FREE_ENGINE_PROVIDER,
+            model=FREE_ENGINE_MODEL,
+            generation_mode="animated" if style in ("2d", "3d") else "text_to_video",
+            prompt=effective_prompt,
+            settings=settings,
+            duration_seconds=dur,
+            resolution="720P",
+            cost_approved=True,
+            max_spend_usd=0.0,
+            idempotency_key=body.idempotency_key,
+        )
+    except CompanyQuotaError as exc:
+        return JSONResponse({"ok": False, "message": str(exc)}, status_code=429)
+    except (SpendApprovalError, SpendLimitExceededError, PricingError) as exc:
+        return JSONResponse({"ok": False, "message": str(exc)}, status_code=400)
+    return JSONResponse(
+        {"ok": True, "created": created, "job": _serialize_job(job), "cost_estimate": estimate.to_dict(),
+         "free_engine": {"style": style, "character": character}},
+        status_code=201 if created else 200,
+    )
+
+
 @router.post("/jobs")
 def create_job(request: Request, body: CreateVideoJobPayload):
     company_id = _require_company_id(request)
@@ -778,23 +880,8 @@ def create_job(request: Request, body: CreateVideoJobPayload):
     from video.voiceover import free_mode
 
     if free_mode():
-        # $0 guarantee: only locally rendered animated videos (script + voice on the Gemini free tier).
-        local_animated = body.video_mode == "animated" and body.provider != "openai_video"
-        if not local_animated:
-            return JSONResponse(
-                {"ok": False, "message": "Free mode is on (VIDEO_FREE_MODE=1): only animated videos rendered on this "
-                                         "server are available. AI-generated footage needs a paid provider."},
-                status_code=400,
-            )
-        if body.animation_style == CHARACTER_3D_STYLE:
-            fc = character_3d_costs(company_id, body.cartoon_character, body.presenter_age, body.voice_gender,
-                                    body.aspect_ratio)
-            if fc["one_time_usd"] > 0:
-                return JSONResponse(
-                    {"ok": False, "message": "Free mode is on: this presenter or your brand's 3D sets don't exist yet "
-                                             "and would need paid images. Pick a presenter marked ready."},
-                    status_code=400,
-                )
+        # $0 guarantee: whatever the page asked for, the free video engine makes it. No paid API is called.
+        return _create_free_engine_job(company_id, norm_platform, body)
 
     if body.generation_mode == "talking_avatar" and body.provider != "fal":
         return JSONResponse(

@@ -672,7 +672,7 @@ def _recover_rows(conn: Any, rows: list[Any]) -> dict[str, int]:
             cancel_reconcile += 1
         elif attempts < max_attempts and (
             status == STATUS_CLAIMED
-            or str(row["provider"] or "") in ("local_animated", "stock", "openai_video")
+            or str(row["provider"] or "") in ("local_animated", "stock", "openai_video", "free_engine")
             # Multi-request pipelines (presenter reel, multi-scene) keep no single request id; once
             # PROCESSING they re-run safely and reuse every clip already downloaded to the job folder.
             or status in (STATUS_PROCESSING, STATUS_DOWNLOADING)

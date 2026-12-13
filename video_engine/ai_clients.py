@@ -82,6 +82,11 @@ def available_sources() -> list[str]:
 # ------------------------------------------------------------------------------------ keywords
 
 STOPWORDS = frozenset("a an the of in on at to for with and or by from is are be as that this its their our your".split())
+# Stock clips with these tags never suit a business video unless the scene asks for them (stemmed forms).
+OFF_TOPIC_TAGS = frozenset(
+    "cat kitten dog puppy pet animal bird horse fish wildlife insect baby toddler bikini swimsuit beach party "
+    "halloween christmas wedding alcohol beer wine cocktail".split()
+)
 
 
 def stem(word: str) -> str:
@@ -94,6 +99,9 @@ def stem(word: str) -> str:
     if w.endswith("s") and not w.endswith("ss") and len(w) > 3:
         return w[:-1]
     return w
+
+
+OFF_TOPIC_TAGS = frozenset(stem(w) for w in OFF_TOPIC_TAGS)
 
 
 def query_words(text: str) -> set[str]:
@@ -187,10 +195,16 @@ def search_pixabay_video(query: str, aspect: str, *, min_seconds: float = 4.0, s
                   headers={"User-Agent": USER_AGENT})
     r.raise_for_status()
     want = query_words(query)
+    # One shared tag is too loose ("accountant tablet finance" matched a cat on a tablet): a multi-word
+    # query needs two tag words in common, and clips about animals, babies, etc. are dropped unless asked for.
+    need = min(2, len(want))
     scored = []
     for v in r.json().get("hits", []):
-        overlap = len(want & query_words(str(v.get("tags") or "")))
-        if overlap or not want or "tags" not in v:
+        tags = query_words(str(v.get("tags") or ""))
+        if (tags & OFF_TOPIC_TAGS) - want:
+            continue
+        overlap = len(want & tags)
+        if overlap >= need or not want or "tags" not in v:
             scored.append((overlap, v))
     scored.sort(key=lambda x: -x[0])
     hits = [v for _, v in scored]

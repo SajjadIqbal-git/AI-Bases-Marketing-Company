@@ -32,7 +32,10 @@ def build_video_prompt(
 
     scene_core = clean_brief
     if use_ai:
-        provider = generate.normalize_provider(ai_provider)
+        from video.voiceover import free_mode
+
+        # Free mode never calls a paid API: the prompt is drafted on the Gemini free tier.
+        provider = generate.normalize_provider("gemini" if free_mode() else ai_provider)
         model = generate.default_model(provider)
         client = generate.chat_client(provider)
         sys_msg = (

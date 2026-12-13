@@ -215,18 +215,18 @@
             <button type="button" class="style-card is-selected" data-style="realistic" id="styleCardRealistic" aria-pressed="true">
               {{ ui_icon("realistic", 22) }}
               <strong>Realistic AI Video</strong>
-              <span class="hint">Three fast, cinematic scenes with headline overlays, your logo and voiceover.</span>
+              <span class="hint" id="realisticCardHint">Three fast, cinematic scenes with headline overlays, your logo and voiceover.</span>
             </button>
             <button type="button" class="style-card" data-style="talking_avatar" id="styleCardAvatar" aria-pressed="false">
               {{ ui_icon("presenter", 22) }}
               <strong>Talking presenter</strong>
-              <span class="hint">A presenter speaks to camera with lip sync and natural gestures. Takes 3 to 5 minutes.</span>
+              <span class="hint" id="avatarCardHint">A presenter speaks to camera with lip sync and natural gestures. Takes 3 to 5 minutes.</span>
               <span class="hint style-card-reason" id="avatarDisabledReason" hidden>Not available on this server yet.</span>
             </button>
             <button type="button" class="style-card" data-style="animated" id="styleCardAnimated" aria-pressed="false">
               {{ ui_icon("animated", 22) }}
               <strong>Animated Video</strong>
-              <span class="hint">Branded motion graphics, a cartoon presenter, or a realistic 3D presenter who talks with lip sync.</span>
+              <span class="hint" id="animatedCardHint">Branded motion graphics, a cartoon presenter, or a realistic 3D presenter who talks with lip sync.</span>
             </button>
           </div>
           <div class="video-grid" id="animatedOptions" hidden style="margin-top:0.875rem">
@@ -250,6 +250,7 @@
           </div>
           <p id="cartoonStyleHint" class="hint" style="margin:0.5rem 0 0" hidden>An anime-style presenter speaks your voiceover with lip sync, waves, points at the on-screen text and gestures, in front of a moving illustrated Riyadh office. Rendered on this server at no cost.</p>
           <p id="character3dHint" class="hint" style="margin:0.5rem 0 0" hidden>A realistic 3D presenter narrates your script with hand gestures: a wave to open, a raised hand for each key point as it appears, and a welcome at the end, in your brand's 3D office. Headings, key points and captions stay beside the presenter and never cover them. When the script talks about invoices or e-invoicing, a printed ZATCA invoice with a scannable QR code appears next to the presenter. The voice is matched to the presenter's gender and age; choose the age under Voice age. A 30-second video takes about 3 minutes.</p>
+          <p id="freeEngineHint" class="hint" style="margin:0.5rem 0 0" hidden></p>
           <p id="providerStatusHint" class="hint step-foot" hidden></p>
         </div>
 
@@ -490,6 +491,7 @@ let lastPlan = null;
 let lastAutoCaption = "";
 let openaiVideoReady = false;
 let falVideoReady = false;
+let freeMode = false; // server VIDEO_FREE_MODE=1: every style is made by the free engine at $0
 let workerOnline = true;
 let readinessLoaded = false;
 let readinessFailed = false;
@@ -671,6 +673,27 @@ function selectStyle(style) {
 function syncAnimatedOptions() {
   const isAnim = selectedStyle === "animated";
   const style = $("animationStyleSelect").value;
+  if (freeMode) {
+    // Free engine: both animated styles (and the presenter) are a talking character, so the character
+    // picker is shown for them; the narrator's voice follows the character.
+    const is3d = selectedStyle === "talking_avatar" || (isAnim && style === "anim_3d");
+    $("animatedOptions").hidden = !(isAnim || selectedStyle === "talking_avatar");
+    $("animationStyleSelect").closest("label").hidden = !isAnim;
+    $("cartoonCharacterWrap").hidden = !(isAnim || selectedStyle === "talking_avatar");
+    $("cartoonCharacterLabel").textContent = "Character";
+    $("cartoonStyleHint").hidden = true;
+    $("character3dHint").hidden = true;
+    const hint = $("freeEngineHint");
+    hint.hidden = false;
+    hint.textContent = selectedStyle === "realistic"
+      ? "Free: stock footage and AI images matched to each scene, with voiceover, word-by-word captions and your branding. A 40-second video takes about 2 to 3 minutes."
+      : is3d
+        ? "Free: a 3D character presents your script with lip sync and hand gestures in moving 3D scenes, with word-by-word captions. A 40-second video takes about 4 to 5 minutes."
+        : "Free: a 2D character presents your script with lip sync and gestures in moving illustrated scenes, with word-by-word captions. A 40-second video takes about 2 minutes.";
+    return;
+  }
+  $("freeEngineHint").hidden = true;
+  $("animationStyleSelect").closest("label").hidden = false;
   const isCartoon = isAnim && style === "cartoon_character";
   const is3d = isAnim && style === "character_3d";
   $("animatedOptions").hidden = !isAnim;
@@ -683,7 +706,7 @@ function syncAnimatedOptions() {
 }
 
 function is3dPresenter() {
-  return selectedStyle === "animated" && $("animationStyleSelect").value === "character_3d";
+  return !freeMode && selectedStyle === "animated" && $("animationStyleSelect").value === "character_3d";
 }
 
 function resolvedDurationValue() {
@@ -712,6 +735,7 @@ function defaultRealisticModel() {
 
 /** Which kind of cost the current video carries: fal.ai (estimate API), OpenAI scenes, or free. */
 function videoCostKind() {
+  if (freeMode) return "free";
   if (is3dPresenter()) return "character3d";
   if (selectedStyle === "animated") return "free";
   if (falVideoReady) return "fal";
@@ -900,18 +924,27 @@ async function loadReadiness(attempt = 1) {
     showBanner("The video worker isn't running, so new videos will wait in the queue. Start it with python -m video.worker, or set VIDEO_WORKER_EMBEDDED=true in .env and restart.", false);
   }
 
-  falVideoReady = Boolean(data.modes?.realistic?.fal_configured);
-  openaiVideoReady = Boolean(data.modes?.realistic?.openai_video_configured);
-  const realisticReady = falVideoReady || openaiVideoReady || Boolean(data.modes?.realistic?.configured);
+  freeMode = data.free_mode === true;
+  falVideoReady = !freeMode && Boolean(data.modes?.realistic?.fal_configured);
+  openaiVideoReady = !freeMode && Boolean(data.modes?.realistic?.openai_video_configured);
+  const realisticReady = freeMode || falVideoReady || openaiVideoReady || Boolean(data.modes?.realistic?.configured);
+  const presenterReady = freeMode || falVideoReady;
   setStyleCardEnabled($("styleCardRealistic"), realisticReady, "Realistic AI video isn't set up on this server yet.");
-  // A presenter needs fal.ai's lip-sync models; without them the job would silently become a different video.
-  setStyleCardEnabled($("styleCardAvatar"), falVideoReady, "Needs the AI presenter service (fal.ai), which isn't set up on this server yet.");
-  $("avatarDisabledReason").hidden = falVideoReady;
+  // A paid presenter needs fal.ai's lip-sync models; in free mode a 3D character presents instead.
+  setStyleCardEnabled($("styleCardAvatar"), presenterReady, "Needs the AI presenter service (fal.ai), which isn't set up on this server yet.");
+  $("avatarDisabledReason").hidden = presenterReady;
   $("falModelWrap").hidden = !falVideoReady;
   $("falResWrap").hidden = !falVideoReady;
+  if (freeMode) {
+    $("realisticCardHint").textContent = "Stock footage and AI images for each scene, with voiceover, captions and your logo. Free.";
+    $("avatarCardHint").textContent = "A 3D character presents your script with lip sync and gestures. Free.";
+    $("animatedCardHint").textContent = "A talking 2D or 3D character in moving scenes. Free.";
+  }
 
   const pHint = $("providerStatusHint");
-  if (!realisticReady) {
+  if (freeMode) {
+    pHint.hidden = true;
+  } else if (!realisticReady) {
     pHint.textContent = "Realistic AI video generation is currently unavailable. Please configure the AI video provider. Animated videos still work at no cost.";
     pHint.hidden = false;
   } else if (!falVideoReady) {
@@ -1271,7 +1304,7 @@ async function submitVideoJob() {
     $("customDurationInput").focus();
     return;
   }
-  if (selectedStyle === "talking_avatar" && !falVideoReady) {
+  if (selectedStyle === "talking_avatar" && !falVideoReady && !freeMode) {
     showBanner("Talking presenter isn't available on this server. Choose Realistic or Animated instead.", false);
     return;
   }
@@ -1319,15 +1352,17 @@ async function submitVideoJob() {
   const needsExtend = useFal && !isPresenter && !isMultiScene
     && (durVal === null || !(falModel.durations || []).includes(durVal));
   const payload = {
-    provider: useFal ? "fal" : (isAnim ? "local_animated" : (useOpenAI ? "openai_video" : "stock")),
+    provider: freeMode ? "free_engine" : (useFal ? "fal" : (isAnim ? "local_animated" : (useOpenAI ? "openai_video" : "stock"))),
     video_mode: isAnim ? "animated" : "realistic",
     target_platform: selectedPlatform,
     auto_compose: true,
     duration_mode: durMode,
     hybrid_extend: needsExtend,
     multi_scene: isMultiScene, // scene count is derived server-side from the length (same as the estimate)
-    model: useFal ? falModel.id : (isAnim ? "animated/motion-graphics-v1" : (useOpenAI ? "openai/ai-scene-video-v1" : "stock/realistic-v1")),
-    generation_mode: useFal ? falMode : (isAnim ? "animated" : "text_to_video"),
+    model: freeMode ? "free/scene-video-v1" : (useFal ? falModel.id : (isAnim ? "animated/motion-graphics-v1" : (useOpenAI ? "openai/ai-scene-video-v1" : "stock/realistic-v1"))),
+    generation_mode: freeMode
+      ? (selectedStyle === "talking_avatar" ? "talking_avatar" : (isAnim ? "animated" : "text_to_video"))
+      : (useFal ? falMode : (isAnim ? "animated" : "text_to_video")),
     prompt: promptText,
     duration: durVal,
     aspect_ratio: $("aspectSelect").value,

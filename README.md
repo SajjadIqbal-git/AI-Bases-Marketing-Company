@@ -57,8 +57,17 @@ Also required for video: FFmpeg + FFprobe (`FFMPEG_BIN` / `FFPROBE_BIN` in `.env
 
 ## Free videos ($0)
 
-With `VIDEO_FREE_MODE=1` the app refuses every paid style, and `scripts/make_free_video.py` blanks the paid
-keys before it starts, so nothing can be charged by accident. The code is in `video_engine/`.
+With `VIDEO_FREE_MODE=1` every video made in the app comes from the free engine (`video_engine/`), and paid
+providers are never called even when `FAL_KEY` / `OPENAI_API_KEY` are set. On the Create page:
+
+| Card | What it makes |
+|---|---|
+| Realistic AI Video | `realistic` style: stock footage / free AI images |
+| Talking presenter | `3d` style: a 3D character presents the script |
+| Animated Video | `2d` or `3d` character (the old motion-graphics styles become the 2D character) |
+
+No cost approval is shown and every job records $0. `scripts/make_free_video.py` makes the same videos from
+the command line and blanks the paid keys before it starts.
 
 Three styles (`--style`), each with a voice-over, word-by-word captions, headline cards, a ZATCA invoice
 with a scannable QR code when the script mentions invoices, and a branded end card:
