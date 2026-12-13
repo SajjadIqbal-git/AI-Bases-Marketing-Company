@@ -180,6 +180,79 @@ def recommend_duration(
     }
 
 
+_CAPTION_HEADER_RE = re.compile(
+    r"^\s*(?:linkedin|facebook|instagram|tiktok|x|twitter|post|social)?\s*caption\s*:?\s*$",
+    re.IGNORECASE,
+)
+_CAPTION_INLINE_RE = re.compile(
+    r"^\s*(?:linkedin|facebook|instagram|tiktok|x|twitter|post|social)?\s*caption\s*:\s*(.+)$",
+    re.IGNORECASE,
+)
+_SECTION_STOP_RE = re.compile(
+    r"^\s*(?:developer brief|timing|visual direction|production note|scene\s+\d+)\b",
+    re.IGNORECASE,
+)
+
+
+def _extract_embedded_caption(raw_prompt: str) -> str | None:
+    """Detect and extract an explicit caption + hashtags block if the user included one in their brief."""
+    lines = (raw_prompt or "").splitlines()
+    for idx, line in enumerate(lines):
+        inline = _CAPTION_INLINE_RE.match(line)
+        if inline:
+            collected = [inline.group(1).strip()]
+            for nxt in lines[idx + 1 :]:
+                if _SECTION_STOP_RE.match(nxt):
+                    break
+                collected.append(nxt.rstrip())
+            text = "\n".join(collected).strip()
+            if text:
+                return text
+        if _CAPTION_HEADER_RE.match(line):
+            collected = []
+            for nxt in lines[idx + 1 :]:
+                if _SECTION_STOP_RE.match(nxt):
+                    break
+                collected.append(nxt.rstrip())
+            text = "\n".join(collected).strip()
+            if text:
+                return text
+    return None
+
+
+def _clean_topic_for_caption(raw_prompt: str, brand: BrandGuidelines) -> str:
+    """Extract a concise, clean topic summary from a raw prompt or brief (never raw timing tables)."""
+    skip_prefixes = (
+        "developer brief",
+        "timing",
+        "production note",
+        "visual direction",
+        "exact on-screen",
+        "avoid:",
+        "#",
+    )
+    clean_lines: list[str] = []
+    for ln in (raw_prompt or "").splitlines():
+        s = ln.strip()
+        if not s or "\t" in s:
+            continue
+        if _CAPTION_HEADER_RE.match(s) or _CAPTION_INLINE_RE.match(s):
+            break
+        if any(s.lower().startswith(p) for p in skip_prefixes):
+            continue
+        s = _INSTRUCTION_PREFIX_RE.sub("", s).strip()
+        if s:
+            clean_lines.append(s)
+        if len(" ".join(clean_lines)) >= 180:
+            break
+    topic = re.sub(r"\s+", " ", " ".join(clean_lines)).strip()
+    if not topic:
+        topic = (brand.industry or brand.official_name or "our services").strip()
+    if len(topic) > 190:
+        topic = topic[:187].rsplit(" ", 1)[0].rstrip(".,;:") + "..."
+    return topic
+
+
 def generate_platform_caption(
     *,
     company: dict[str, Any] | None,
@@ -187,42 +260,71 @@ def generate_platform_caption(
     prompt: str,
     language: str = "en",
 ) -> dict[str, Any]:
-    """Generate distinct, platform-tailored caption and hashtags."""
+    """Extract an embedded caption if present, or generate distinct platform-tailored caption options."""
     norm = normalize_platform(platform)
     brand = resolve_brand_guidelines(company)
     trend = get_platform_trend_context(norm, company, prompt)
-    core = (prompt or brand.industry or brand.official_name).strip()
+    embedded = _extract_embedded_caption(prompt)
+    core = _clean_topic_for_caption(prompt, brand)
     tags = " ".join(trend["suggested_hashtags"])
 
     if norm == "linkedin":
-        caption = (
+        opt_primary = (
             f"{brand.official_name} Perspective: {core}\n\n"
             f"Built for finance leaders and decision-makers seeking measurable compliance and clarity.\n\n"
             f"{tags}"
         )
+        opt_alt1 = (
+            f"Key considerations for {brand.official_name} clients: {core}\n\n"
+            f"Connect with our advisory team to plan ahead.\n\n{tags}"
+        )
+        opt_alt2 = f"{brand.official_name}: {core[:150]} {tags}"
     elif norm == "facebook_page":
-        caption = (
+        opt_primary = (
             f"How {brand.official_name} helps your team move faster: {core}\n\n"
             f"{trend['cta_style']}.\n\n{tags}"
         )
+        opt_alt1 = (
+            f"{brand.official_name} — {core}\n\n"
+            f"Message our team today to discuss how we can support your business.\n\n{tags}"
+        )
+        opt_alt2 = f"Ready for clarity and compliance? {core[:150]}\n\n{tags}"
     elif norm == "instagram_reels":
-        caption = (
-            f"Watch this 1-minute takeaway from {brand.official_name}: {core}\n\n"
+        opt_primary = (
+            f"Watch this quick takeaway from {brand.official_name}: {core}\n\n"
             f"Save this Reel & follow for more insights.\n\n{tags}"
         )
+        opt_alt1 = f"{brand.official_name}: {core[:140]}\n\nSave & share with your team.\n\n{tags}"
+        opt_alt2 = f"3 things to know: {core[:140]}\n\n{tags}"
     elif norm == "tiktok":
         short_core = core[:120]
-        caption = f"Stop scrolling if your business needs this: {short_core} {tags}"
+        opt_primary = f"Stop scrolling if your business needs this: {short_core} {tags}"
+        opt_alt1 = f"Quick breakdown from {brand.official_name}: {short_core} {tags}"
+        opt_alt2 = f"What every business owner should know: {short_core} {tags}"
     else:  # twitter_x
         short_core = core[:170]
-        caption = f"{brand.official_name}: {short_core} {' '.join(trend['suggested_hashtags'][:3])}"
+        x_tags = " ".join(trend["suggested_hashtags"][:3])
+        opt_primary = f"{brand.official_name}: {short_core} {x_tags}"
+        opt_alt1 = f"{short_core} — {brand.official_name} {x_tags}"
+        opt_alt2 = f"Key update: {short_core[:140]} {x_tags}"
 
-    if language == "ar" and not re.search(r"[\u0600-\u06FF]", caption):
-        caption = f"{brand.official_name} — {core}\n{tags}"
+    if language == "ar" and not re.search(r"[\u0600-\u06FF]", opt_primary):
+        opt_primary = f"{brand.official_name} — {core}\n{tags}"
+
+    if embedded:
+        if "#" not in embedded:
+            embedded = f"{embedded}\n\n{tags}"
+        caption = embedded
+        caption_options = [embedded, opt_primary.strip(), opt_alt1.strip()]
+    else:
+        caption = opt_primary.strip()
+        caption_options = [opt_primary.strip(), opt_alt1.strip(), opt_alt2.strip()]
 
     return {
         "platform": norm,
         "caption": caption.strip(),
+        "caption_detected": bool(embedded),
+        "caption_options": caption_options,
         "hashtags": trend["suggested_hashtags"],
         "trend_context": trend,
     }
@@ -326,7 +428,7 @@ def build_ai_video_plan(
     cap_data = generate_platform_caption(
         company=company,
         platform=norm,
-        prompt=clean_prompt,
+        prompt=prompt or clean_prompt,
         language=language,
     )
 
@@ -342,6 +444,8 @@ def build_ai_video_plan(
         "background_music_instruction": "Corporate or Ambient background track ducked smoothly under narration.",
         "final_cta": trend["cta_style"],
         "platform_caption": cap_data["caption"],
+        "caption_detected": cap_data["caption_detected"],
+        "caption_options": cap_data["caption_options"],
         "hashtags": cap_data["hashtags"],
         "trend_context": trend,
     }
