@@ -65,10 +65,11 @@ def mix_audio(silent: Path, voice: Path, output_path: Path, *, voice_seconds: fl
 def export_platform_versions(src: Path, out_dir: Path, *, platforms: list[str] | None = None) -> dict[str, Path]:
     """Re-encode ``src`` at each platform's recommended size (same picture, no letterbox): a 9:16 source makes
     the vertical versions, a 16:9 source the LinkedIn / X ones. Platforms sharing a size share one file."""
+    from video.composer import ffprobe_bin
     from video_engine.captions import PLATFORMS
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    probe = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height",
+    probe = subprocess.run([ffprobe_bin(), "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height",
                             "-of", "csv=p=0", str(src)], capture_output=True, text=True, check=True).stdout.strip()
     w, h = (int(v) for v in probe.split(",")[:2])
     src_portrait = h > w
@@ -83,7 +84,7 @@ def export_platform_versions(src: Path, out_dir: Path, *, platforms: list[str] |
             continue
         dest = out_dir / f"{src.stem}_{tw}x{th}.mp4"
         subprocess.run([ffmpeg_exe(), "-v", "error", "-y", "-i", str(src), "-vf",
-                        f"scale={tw}:{th}:flags=lanczos,setsar=1", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+                        f"scale={tw}:{th}:flags=lanczos,setsar=1", "-c:v", "libx264", "-preset", limits().ffmpeg_preset, "-crf", "20",
                         "-threads", str(limits().ffmpeg_threads), "-profile:v", "high", "-pix_fmt", "yuv420p", "-r", "30",
                         "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-movflags", "+faststart", str(dest)],
                        check=True, timeout=900)

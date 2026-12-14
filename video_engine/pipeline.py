@@ -99,6 +99,7 @@ def render_scene_video(
     work_dir: Path | None = None,
     music: Path | None = None,
     keep_work: bool = True,
+    strict_style: bool = True,
 ) -> FreeVideoResult:
     """Make one scene video.
 
@@ -129,6 +130,10 @@ def render_scene_video(
         try:
             footage, backdrops = realistic_visuals(plan, aspect_ratio, work)
         except FreeVideoError as exc:
+            if strict_style:
+                raise FreeVideoError(
+                    f"Realistic visuals unavailable ({exc}). Not silently falling back to 2D animation."
+                ) from exc
             logger.warning("Realistic visuals unavailable (%s); rendering in the 2D style instead.", exc)
             style = "2d"
 
@@ -156,6 +161,11 @@ def render_scene_video(
     except Exception as exc:  # noqa: BLE001 - 3D needs a working headless browser; 2D is fully local
         if style != "3d":
             raise
+        if strict_style:
+            compositor.cleanup(silent)
+            raise FreeVideoError(
+                f"3D render failed ({exc}). Not silently falling back to 2D animation."
+            ) from exc
         logger.warning("3D render failed (%s); rendering in the 2D style instead.", exc)
         compositor.cleanup(silent)
         style = "2d"
