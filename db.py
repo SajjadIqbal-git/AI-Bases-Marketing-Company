@@ -729,6 +729,16 @@ def get_draft(draft_id: int, company_id: int) -> dict[str, Any] | None:
     return _draft_from_row(row)
 
 
+def delete_draft(draft_id: int, company_id: int) -> bool:
+    """Permanently delete a draft owned by the given company."""
+    with session() as conn:
+        cur = conn.execute(
+            "DELETE FROM drafts WHERE id = ? AND company_id = ?",
+            (draft_id, company_id),
+        )
+    return cur.rowcount == 1
+
+
 def create_draft(
     *,
     company_id: int,

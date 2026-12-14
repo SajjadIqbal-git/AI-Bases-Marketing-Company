@@ -829,3 +829,21 @@ def list_protected_job_ids() -> set[int]:
             ACTIVE_JOB_STATES,
         ).fetchall()
     return {int(r["id"]) for r in rows}
+
+
+def delete_video_job(job_id: int, company_id: int) -> bool:
+    """Permanently delete a video job and its child assets/publications for the given company."""
+    with db.session() as conn:
+        conn.execute(
+            "DELETE FROM video_assets WHERE job_id = ? AND company_id = ?",
+            (job_id, company_id),
+        )
+        conn.execute(
+            "DELETE FROM video_publications WHERE job_id = ? AND company_id = ?",
+            (job_id, company_id),
+        )
+        cur = conn.execute(
+            "DELETE FROM video_jobs WHERE id = ? AND company_id = ?",
+            (job_id, company_id),
+        )
+    return cur.rowcount == 1
