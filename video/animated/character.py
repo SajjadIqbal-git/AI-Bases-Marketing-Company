@@ -286,27 +286,30 @@ def paint_head_base(style: CharacterStyle, k: float, ss: int) -> tuple[Image.Ima
         p.line(path((58, -60), ((54, -20), (40, 8))), (24, 36, 62), 1.0, clip=p.alpha)
 
     # --- face
+    import os as _os
+    _faceless = _os.getenv("ANIMATED_FACELESS", "true").strip().lower() not in ("0", "false", "no", "off")
     fm = p.shape(face, style.skin)
     p.shade(path((47, -126), ((50, -96), (49, -64), (41, -44)), ((31, -24), (15, -12), (0, -11)),
                  ((12, -16), (28, -30), (36, -50)), ((42, -70), (44, -100), (40, -126))), style.skin_shade, clip=fm)
     p.shade(symmetric(path((0, -134), ((50, -134),), ((50, -112),), ((26, -116), (0, -116)))), style.skin_shade,
             clip=fm, soften=1.2)
-    # blush
-    for sx in (1, -1):
-        p.light(ellipse_pts(sx * 27, -52, 9.5 if style.kind == "female" else 8.0, 4.2), style.blush,
-                0.5 if style.kind == "female" else 0.28, clip=fm, soften=2.2)
-    # nose: small wedge + tip highlight
-    p.shape(path((3.5, -62), ((5.8, -52),), ((2.2, -49.5),), ((3.6, -52),)), style.skin_line, add=False, clip=fm)
-    p.light(ellipse_pts(-0.5, -51.5, 1.4, 0.9), (255, 236, 220), 0.8, clip=fm)
-    if style.kind == "male":
-        # neat short beard: chin strap + goatee + moustache, kept inside the face
-        beard = symmetric(path((0, -19), ((16, -20), (33, -30), (43, -50)), ((47, -62),), ((51, -68),),
-                               ((53, -56), (48, -38), (33, -22)), ((20, -13), (8, -12), (0, -12))))
-        bm = p.shape(beard, style.beard, add=False, clip=fm)
-        p.light(symmetric(path((0, -20), ((10, -20), (20, -26), (28, -34)), ((22, -24), (10, -16), (0, -16)))),
-                (104, 76, 60), 0.8, clip=bm)
-        stache = symmetric(path((0, -43.5), ((6, -45.5), (12, -44.5), (15, -40)), ((10, -41.5), (4, -41.2), (0, -41.0))))
-        p.shape(stache, style.beard, add=False, clip=fm)
+    if not _faceless:
+        # blush
+        for sx in (1, -1):
+            p.light(ellipse_pts(sx * 27, -52, 9.5 if style.kind == "female" else 8.0, 4.2), style.blush,
+                    0.5 if style.kind == "female" else 0.28, clip=fm, soften=2.2)
+        # nose: small wedge + tip highlight
+        p.shape(path((3.5, -62), ((5.8, -52),), ((2.2, -49.5),), ((3.6, -52),)), style.skin_line, add=False, clip=fm)
+        p.light(ellipse_pts(-0.5, -51.5, 1.4, 0.9), (255, 236, 220), 0.8, clip=fm)
+        if style.kind == "male":
+            # neat short beard: chin strap + goatee + moustache, kept inside the face
+            beard = symmetric(path((0, -19), ((16, -20), (33, -30), (43, -50)), ((47, -62),), ((51, -68),),
+                                   ((53, -56), (48, -38), (33, -22)), ((20, -13), (8, -12), (0, -12))))
+            bm = p.shape(beard, style.beard, add=False, clip=fm)
+            p.light(symmetric(path((0, -20), ((10, -20), (20, -26), (28, -34)), ((22, -24), (10, -16), (0, -16)))),
+                    (104, 76, 60), 0.8, clip=bm)
+            stache = symmetric(path((0, -43.5), ((6, -45.5), (12, -44.5), (15, -40)), ((10, -41.5), (4, -41.2), (0, -41.0))))
+            p.shape(stache, style.beard, add=False, clip=fm)
     p.line(face[: len(face) // 2 + 1], style.skin_line, INNER_W * 0.9, clip=None)
     p.line(face[len(face) // 2:], style.skin_line, INNER_W * 0.9, clip=None)
 
@@ -731,6 +734,10 @@ class CharacterRig:
             return got
 
     def _face(self, k: float, pose: CharacterPose) -> _Sprite:
+        import os as _os
+        faceless = _os.getenv("ANIMATED_FACELESS", "true").strip().lower() not in ("0", "false", "no", "off")
+        if faceless:
+            return self.sprites(k)["head"]
         brow_q = round(pose.brow * 4) / 4
         key = (round(k, 4), pose.lid, pose.look, brow_q, pose.mouth)
         got = self._face_cache.get(key)

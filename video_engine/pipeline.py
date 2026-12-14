@@ -78,7 +78,7 @@ def _plan(work: Path, *, company: dict[str, Any] | None, brief: str, seconds: fl
     if plan_file.is_file():
         return StudioPlan.from_json(plan_file.read_text(encoding="utf-8"))
     plan = plan_beats(chat=free_chat(), company=company, prompt=brief, seconds=seconds, language=language,
-                      words_per_second=2.3, with_visuals=True,
+                      words_per_second=2.6, with_visuals=True,
                       fallback_script=offline_script(brief, company, language))
     plan = replace(plan, beats=tuple(replace(b, set_name=f"scene{i}") for i, b in enumerate(plan.beats)))
     plan_file.write_text(plan.to_json(), encoding="utf-8")

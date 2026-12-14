@@ -719,6 +719,149 @@ def login(request: Request, email: str = Form(), password: str = Form()):
     return _page_result(request, "Logged in.", ok=True, error_to="/login", success_to=success_to)
 
 
+@app.get("/forgot-password")
+def forgot_password_page(request: Request):
+    return templates.TemplateResponse(
+        request,
+        "forgot_password.html",
+        {"title": "Forgot password", "flash": _pop_flash(request)},
+    )
+
+
+def _send_reset_email(to_email: str, reset_url: str) -> bool:
+    import smtplib
+    from email.message import EmailMessage
+
+    host = os.getenv("SMTP_HOST", "").strip()
+    if not host:
+        return False
+    port = int(os.getenv("SMTP_PORT", "587").strip() or "587")
+    user = os.getenv("SMTP_USER", "").strip()
+    password = os.getenv("SMTP_PASSWORD", "").strip()
+    sender = os.getenv("SMTP_FROM", "").strip() or user or "noreply@postroom.local"
+    msg = EmailMessage()
+    msg["Subject"] = "Reset your Postroom password"
+    msg["From"] = sender
+    msg["To"] = to_email
+    msg.set_content(f"Use this link within 30 minutes to reset your Postroom password:\n\n{reset_url}\n")
+    with smtplib.SMTP(host, port, timeout=15) as server:
+        server.starttls()
+        if user and password:
+            server.login(user, password)
+        server.send_message(msg)
+    return True
+
+
+@app.post("/forgot-password")
+def forgot_password(request: Request, email: str = Form()):
+    from datetime import datetime, timedelta, timezone
+
+    email_clean = email.strip().lower()
+    record = db.get_company_by_email(email_clean)
+    if record is not None:
+        token = secrets.token_urlsafe(32)
+        expires_at = (datetime.now(timezone.utc) + timedelta(minutes=30)).isoformat(timespec="seconds")
+        db.create_password_reset_token(token, record["id"], expires_at)
+        base = os.getenv("PUBLIC_BASE_URL", "").strip().rstrip("/") or str(request.base_url).rstrip("/")
+        reset_url = f"{base}/reset-password?token={token}"
+        sent = False
+        try:
+            sent = _send_reset_email(email_clean, reset_url)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Failed to send password reset email: %s", exc)
+        if not sent:
+            logger.warning("SMTP not configured; password reset link for %s: %s", email_clean, reset_url)
+    _flash(
+        request,
+        "If that email is registered, a password reset link has been generated (check your email, or server logs if SMTP is not configured).",
+        "ok",
+    )
+    return RedirectResponse("/forgot-password", status_code=303)
+
+
+def _is_reset_token_valid(row: dict | None) -> bool:
+    from datetime import datetime, timezone
+
+    if not row or row.get("used"):
+        return False
+    try:
+        exp = datetime.fromisoformat(row["expires_at"])
+        if exp.tzinfo is None:
+            exp = exp.replace(tzinfo=timezone.utc)
+        return exp > datetime.now(timezone.utc)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+@app.get("/reset-password")
+def reset_password_page(request: Request, token: str = ""):
+    row = db.get_password_reset_token(token.strip()) if token.strip() else None
+    valid = _is_reset_token_valid(row)
+    if not valid and token.strip():
+        _flash(request, "This reset link is invalid or has expired.")
+    return templates.TemplateResponse(
+        request,
+        "reset_password.html",
+        {"title": "Reset password", "flash": _pop_flash(request), "token": token.strip(), "token_valid": valid},
+    )
+
+
+@app.post("/reset-password")
+def reset_password(
+    request: Request,
+    token: str = Form(),
+    password: str = Form(),
+    confirm_password: str = Form(),
+):
+    tok = token.strip()
+    row = db.get_password_reset_token(tok)
+    if not _is_reset_token_valid(row):
+        _flash(request, "This reset link is invalid or has expired.")
+        return RedirectResponse("/forgot-password", status_code=303)
+    if len(password) < 8:
+        _flash(request, "Use a password of at least 8 characters.")
+        return RedirectResponse(f"/reset-password?token={tok}", status_code=303)
+    if len(password.encode()) > 72:
+        _flash(request, "Password must be 72 bytes or fewer.")
+        return RedirectResponse(f"/reset-password?token={tok}", status_code=303)
+    if password != confirm_password:
+        _flash(request, "Passwords do not match.")
+        return RedirectResponse(f"/reset-password?token={tok}", status_code=303)
+    db.update_company_password(int(row["company_id"]), _hash_password(password))
+    db.mark_password_reset_used(tok)
+    _LOGIN_FAILS.clear()
+    _flash(request, "Password updated. You can now log in.", "ok")
+    return RedirectResponse("/login", status_code=303)
+
+
+@app.post("/profile/password")
+def profile_change_password(
+    request: Request,
+    current_password: str = Form(),
+    new_password: str = Form(),
+    confirm_password: str = Form(),
+):
+    company = _require_company(request)
+    if isinstance(company, RedirectResponse):
+        return company
+    full = db.get_company_by_email(company["email"])
+    if full is None or not _check_password(current_password, full["password_hash"]):
+        _flash(request, "Current password is incorrect.")
+        return RedirectResponse("/profile", status_code=303)
+    if len(new_password) < 8:
+        _flash(request, "New password must be at least 8 characters.")
+        return RedirectResponse("/profile", status_code=303)
+    if len(new_password.encode()) > 72:
+        _flash(request, "New password must be 72 bytes or fewer.")
+        return RedirectResponse("/profile", status_code=303)
+    if new_password != confirm_password:
+        _flash(request, "New passwords do not match.")
+        return RedirectResponse("/profile", status_code=303)
+    db.update_company_password(company["id"], _hash_password(new_password))
+    _flash(request, "Password changed successfully.", "ok")
+    return RedirectResponse("/profile", status_code=303)
+
+
 @app.get("/register")
 def register_page(request: Request):
     if _company_id(request):

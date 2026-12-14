@@ -95,7 +95,7 @@ class CreateVideoJobPayload(BaseModel):
     video_mode: str = "realistic"  # "realistic" | "animated"
     model: str
     generation_mode: str  # "text_to_video" | "image_to_video" | "talking_avatar"
-    prompt: str = Field(default="", max_length=2000)
+    prompt: str = Field(default="", max_length=10000)
     duration: int | None = Field(default=None, ge=1, le=120)
     resolution: str | None = None
     aspect_ratio: str = "16:9"
@@ -142,7 +142,7 @@ class CreateVideoJobPayload(BaseModel):
 
 
 class PlanVideoPayload(BaseModel):
-    prompt: str = Field(default="", max_length=2000)
+    prompt: str = Field(default="", max_length=10000)
     target_platform: str = "facebook_page"
     video_mode: str = "animated"
     duration: int | None = Field(default=None, ge=1, le=120)
@@ -1603,7 +1603,7 @@ def validate_job_cultural(request: Request, job_id: int, body: CulturalValidateP
             with db.session() as conn:
                 conn.execute(
                     "UPDATE video_jobs SET prompt = ?, updated_at = ? WHERE id = ? AND company_id = ?",
-                    (prompt_to_check[:2000], jobs._now_iso(), job_id, company_id),
+                    (prompt_to_check[:10000], jobs._now_iso(), job_id, company_id),
                 )
             applied = True
 

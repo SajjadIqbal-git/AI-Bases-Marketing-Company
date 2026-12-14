@@ -44,6 +44,15 @@ CREATE TABLE IF NOT EXISTS oauth_states (
     FOREIGN KEY (company_id) REFERENCES companies(id)
 );
 
+CREATE TABLE IF NOT EXISTS password_reset_tokens (
+    token TEXT PRIMARY KEY,
+    company_id INTEGER NOT NULL,
+    expires_at TEXT NOT NULL,
+    used INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (company_id) REFERENCES companies(id)
+);
+
 CREATE TABLE IF NOT EXISTS drafts (
     id INTEGER PRIMARY KEY,
     company_id INTEGER NOT NULL,
@@ -403,6 +412,39 @@ def is_admin(company_id: int | None) -> bool:
     with session() as conn:
         row = conn.execute("SELECT is_admin FROM companies WHERE id = ?", (int(company_id),)).fetchone()
     return bool(row and row["is_admin"])
+
+
+def update_company_password(company_id: int, password_hash: str) -> None:
+    with session() as conn:
+        conn.execute(
+            "UPDATE companies SET password_hash = ? WHERE id = ?",
+            (password_hash, company_id),
+        )
+
+
+def create_password_reset_token(token: str, company_id: int, expires_at: str) -> None:
+    with session() as conn:
+        conn.execute(
+            "INSERT INTO password_reset_tokens (token, company_id, expires_at, used, created_at) VALUES (?, ?, ?, 0, ?)",
+            (token, company_id, expires_at, _now()),
+        )
+
+
+def get_password_reset_token(token: str) -> dict[str, Any] | None:
+    with session() as conn:
+        row = conn.execute(
+            "SELECT * FROM password_reset_tokens WHERE token = ?",
+            (token,),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def mark_password_reset_used(token: str) -> None:
+    with session() as conn:
+        conn.execute(
+            "UPDATE password_reset_tokens SET used = 1 WHERE token = ?",
+            (token,),
+        )
 
 
 def save_oauth_state(

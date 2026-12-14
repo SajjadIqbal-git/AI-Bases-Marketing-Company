@@ -68,5 +68,29 @@
       <button type="submit" class="primary">Save profile</button>
     </div>
   </form>
+
+  <form method="post" action="/profile/password" class="settings-form" style="margin-top:2rem;">
+    <section class="settings-section" aria-labelledby="setSecurity">
+      <div class="settings-intro">
+        <h2 id="setSecurity">Password &amp; security</h2>
+        <p>Change the password for {{ company.email }}.</p>
+      </div>
+      <div class="panel settings-fields">
+        <label>Current password
+          <input type="password" name="current_password" autocomplete="current-password" required>
+        </label>
+        <label>New password <span>At least 8 characters</span>
+          <input type="password" name="new_password" minlength="8" autocomplete="new-password" required>
+        </label>
+        <label>Confirm new password
+          <input type="password" name="confirm_password" minlength="8" autocomplete="new-password" required>
+        </label>
+      </div>
+    </section>
+    <div class="form-footer">
+      <p class="hint">Takes effect immediately.</p>
+      <button type="submit" class="primary">Change password</button>
+    </div>
+  </form>
 </main>
 {% endblock %}
