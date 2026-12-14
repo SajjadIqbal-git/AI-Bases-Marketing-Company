@@ -6,7 +6,8 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 
 let renderer, scene, camera, cfg, toonMap;
 const envs = {};          // name -> { group, update(t) }
-let character = null;     // procedural or GLB rig: { root, pose(perf, t, talk) }
+let character = null;     // active procedural or GLB rig: { root, pose(perf, t, talk) }
+let characterMap = {};    // presetKey -> faceless Saudi character rig (no lip-sync)
 const TAU = Math.PI * 2;
 
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
@@ -104,46 +105,75 @@ function boardTexture(brand) {
 }
 
 // ------------------------------------------------------------------------------------------ character
+const CHARACTER_PRESETS = {
+  male_thobe_shemagh: { kind: "male", outfit: "thobe", robe: "#f5f5f2", skin: "#c99a74", head: "shemagh" },
+  male_thobe_ghutra:  { kind: "male", outfit: "thobe", robe: "#ede9df", skin: "#b88660", head: "ghutra" },
+  male_suit:          { kind: "male", outfit: "suit",  robe: "#1b2e4b", skin: "#c5946d", head: "none" },
+  male_bisht:         { kind: "male", outfit: "bisht", robe: "#263244", skin: "#b37f59", head: "ghutra" },
+  female_abaya_navy:  { kind: "female", outfit: "abaya", robe: "#172540", hijab: "#1d2f52", skin: "#c89b78" },
+  female_abaya_slate: { kind: "female", outfit: "abaya", robe: "#1d1d24", hijab: "#2a2f3d", skin: "#bc8b67" },
+};
+
 function makeCharacter(kind, brand, opts = {}) {
   const male = kind === "male";
+  const outfit = opts.outfit || (male ? "thobe" : "abaya");
   const robeCol = opts.robe || (male ? "#f3f3f0" : "#1d1d24");
   const skin = opts.skin || "#c99a74";
-  const robe = toon(robeCol), skinM = toon(skin), dark = toon("#22252b");
+  const robe = toon(robeCol), skinM = toon(skin), dark = toon("#22252b"), accentM = toon(brand.accent);
   const root = new THREE.Group(), body = new THREE.Group(), head = new THREE.Group();
   root.add(body);
-  // Robe (thobe / abaya) from shoulders to the ankles.
-  const gown = cyl(0.2, 0.34, 1.28, robe, 20); gown.position.y = 0.74; body.add(gown);
-  const chest = cyl(0.23, 0.21, 0.3, robe, 20); chest.position.y = 1.5; chest.scale.z = 0.72; body.add(chest);
-  const shoulders = sph(0.235, robe, 20, 12); shoulders.position.y = 1.58; shoulders.scale.set(1.12, 0.45, 0.72); body.add(shoulders);
-  if (!male) { // brand-coloured trim on the abaya
-    const trim = cyl(0.342, 0.342, 0.05, toon(brand.accent), 20); trim.position.y = 0.13; body.add(trim);
+  if (outfit === "suit") {
+    // Formal corporate business suit with trousers, white shirt collar, and brand-accent tie.
+    const trousers = toon("#162338"), shirt = toon("#f6f7fa");
+    for (const sx of [-0.11, 0.11]) {
+      const leg = cyl(0.088, 0.072, 0.88, trousers, 16); leg.position.set(sx, 0.48, 0); body.add(leg);
+    }
+    const jacket = cyl(0.22, 0.21, 0.72, robe, 20); jacket.position.y = 1.24; jacket.scale.z = 0.72; body.add(jacket);
+    const shoulders = sph(0.245, robe, 20, 12); shoulders.position.y = 1.58; shoulders.scale.set(1.16, 0.44, 0.74); body.add(shoulders);
+    const shirtV = box(0.11, 0.3, 0.03, shirt, 0, 1.48, 0.155); body.add(shirtV);
+    const tie = box(0.036, 0.26, 0.035, accentM, 0, 1.45, 0.165); body.add(tie);
+  } else {
+    // Robe (thobe / bisht / abaya) from shoulders to the ankles.
+    const gown = cyl(0.2, 0.34, 1.28, robe, 20); gown.position.y = 0.74; body.add(gown);
+    const chest = cyl(0.23, 0.21, 0.3, robe, 20); chest.position.y = 1.5; chest.scale.z = 0.72; body.add(chest);
+    const shoulders = sph(0.235, robe, 20, 12); shoulders.position.y = 1.58; shoulders.scale.set(1.12, 0.45, 0.72); body.add(shoulders);
+    if (outfit === "bisht") {
+      // Subtle Saudi executive gold bisht trim along the front.
+      const gold = toon("#c8a24d");
+      for (const sx of [-0.07, 0.07]) {
+        const trim = box(0.028, 1.22, 0.03, gold, sx, 0.98, 0.21); body.add(trim);
+      }
+    } else if (!male) { // brand-coloured trim on the abaya
+      const trim = cyl(0.342, 0.342, 0.05, accentM, 20); trim.position.y = 0.13; body.add(trim);
+    }
   }
   for (const sx of [-0.1, 0.1]) { const shoe = box(0.12, 0.07, 0.24, dark, sx, 0.035, 0.05); body.add(shoe); }
   const neck = cyl(0.06, 0.07, 0.1, skinM); neck.position.y = 1.68; body.add(neck);
   head.position.y = 1.83; body.add(head);
   const skull = sph(0.14, skinM, 20, 16); skull.scale.set(0.95, 1.12, 1.0); head.add(skull);
   if (male) {
-    const tex = checkTexture("#ffffff", "#d24a50"); tex.repeat.set(3, 2);
-    const cloth = toon("#ffffff", { map: tex, side: THREE.DoubleSide });
-    // Face first (smooth, faceless style), then the ghutra: a cap over the crown and a drape that hangs
-    // to the shoulders, open at the front (theta 0 = +z = towards the camera).
     const face = sph(0.13, skinM, 18, 14); face.scale.set(0.92, 1.08, 0.75); face.position.set(0, -0.02, 0.05); head.add(face);
-    const cap = sph(0.166, cloth, 24, 12, 0, TAU, 0, Math.PI * 0.5);
-    cap.position.set(0, 0.03, -0.005); cap.scale.set(1.0, 0.95, 1.06); head.add(cap);
-    // Ends at the shoulder line (like the hijab below) so a raised arm does not pass through it.
-    const drape = new THREE.Mesh(new THREE.CylinderGeometry(0.167, 0.25, 0.31, 24, 1, true, Math.PI * 0.3, Math.PI * 1.4), cloth);
-    drape.position.set(0, -0.125, -0.01); head.add(drape);
-    const agal = new THREE.Mesh(new THREE.TorusGeometry(0.152, 0.017, 8, 28), dark);
-    agal.rotation.x = Math.PI / 2; agal.position.y = 0.075; head.add(agal);
+    if (opts.head === "none") {
+      // Neat dark hair cap (still faceless, no lip-sync).
+      const hair = sph(0.15, toon("#23201e"), 20, 12, 0, TAU, 0, Math.PI * 0.56);
+      hair.position.set(0, 0.02, -0.015); hair.scale.set(0.98, 1.05, 1.04); head.add(hair);
+    } else {
+      const cloth = opts.head === "ghutra"
+        ? toon("#f7f7f5", { side: THREE.DoubleSide })
+        : toon("#ffffff", { map: (() => { const t = checkTexture("#ffffff", "#d24a50"); t.repeat.set(3, 2); return t; })(), side: THREE.DoubleSide });
+      const cap = sph(0.166, cloth, 24, 12, 0, TAU, 0, Math.PI * 0.5);
+      cap.position.set(0, 0.03, -0.005); cap.scale.set(1.0, 0.95, 1.06); head.add(cap);
+      const drape = new THREE.Mesh(new THREE.CylinderGeometry(0.167, 0.25, 0.31, 24, 1, true, Math.PI * 0.3, Math.PI * 1.4), cloth);
+      drape.position.set(0, -0.125, -0.01); head.add(drape);
+      const agal = new THREE.Mesh(new THREE.TorusGeometry(0.152, 0.017, 8, 28), dark);
+      agal.rotation.x = Math.PI / 2; agal.position.y = 0.075; head.add(agal);
+    }
   } else {
-    const hij = toon("#2a2f3d", { side: THREE.DoubleSide });
+    const hij = toon(opts.hijab || "#2a2f3d", { side: THREE.DoubleSide });
     const face = sph(0.122, skinM, 18, 14); face.scale.set(0.9, 1.08, 0.72); face.position.set(0, -0.01, 0.07); head.add(face);
-    // SphereGeometry phi = PI/2 faces +z (the camera): leave a face opening of 0.56 PI around it.
     const wrap = sph(0.172, hij, 24, 14, Math.PI * 0.78, Math.PI * 1.44); wrap.scale.set(1.0, 1.06, 1.02);
     wrap.position.set(0, 0.01, -0.015); head.add(wrap);
     const crown = sph(0.172, hij, 24, 8, 0, TAU, 0, Math.PI * 0.3); crown.scale.set(1.0, 1.06, 1.02); crown.position.set(0, 0.01, -0.015); head.add(crown);
-    // The drape ends tucked into the shoulders (above the shoulder joints at y 1.56), so a raised arm
-    // never passes through it.
     const drape = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.245, 0.27, 24, 1, true, Math.PI * 0.22, Math.PI * 1.56), hij);
     drape.position.y = -0.155; head.add(drape);
   }
@@ -575,9 +605,25 @@ window.initScene = async function (config) {
     sun.shadow.bias = -0.0005; scene.add(sun);
     const needed = [...new Set(cfg.scenes.map((s) => s.env))];
     for (const name of needed) { envs[name] = await buildEnv(name); envs[name].group.visible = false; scene.add(envs[name].group); }
-    character = cfg.character.glb ? await loadGlbCharacter(cfg.character.glb) : makeCharacter(cfg.character.kind, cfg.brand);
-    character.root.position.set(0, 0, 0.2);
-    scene.add(character.root);
+    if (cfg.character.glb) {
+      character = await loadGlbCharacter(cfg.character.glb);
+      character.root.position.set(0, 0, 0.2);
+      scene.add(character.root);
+      characterMap = {};
+    } else {
+      // Build all Saudi-context faceless outfits (no lip-sync); renderFrame picks per storyboard scene.
+      characterMap = {};
+      for (const [key, p] of Object.entries(CHARACTER_PRESETS)) {
+        const ch = makeCharacter(p.kind, cfg.brand, p);
+        ch.root.position.set(0, 0, 0.2);
+        ch.root.visible = false;
+        scene.add(ch.root);
+        characterMap[key] = ch;
+      }
+      const defKey = cfg.character.kind === "female" ? "female_abaya_navy" : "male_thobe_shemagh";
+      character = characterMap[defKey] || Object.values(characterMap)[0];
+      character.root.visible = true;
+    }
     return null;
   } catch (e) {
     return String((e && e.stack) || e);
@@ -594,6 +640,14 @@ window.renderFrame = function (index, t, talk) {
   const perf = cfg.scenes[index];
   for (const [name, e] of Object.entries(envs)) e.group.visible = name === perf.env;
   envs[perf.env].update(t);
+  const mapKeys = Object.keys(characterMap);
+  if (mapKeys.length > 0) {
+    const defKey = cfg.character.kind === "female" ? "female_abaya_navy" : "male_thobe_shemagh";
+    const key = (perf.character && characterMap[perf.character]) ? perf.character : defKey;
+    const active = characterMap[key] || characterMap[mapKeys[0]];
+    for (const c of Object.values(characterMap)) c.root.visible = c === active;
+    character = active;
+  }
   if (character.glb) character.pose(perf, t, talk); else poseCharacter(character, perf, t, talk);
   placeCamera(perf, t);
   renderer.render(scene, camera);

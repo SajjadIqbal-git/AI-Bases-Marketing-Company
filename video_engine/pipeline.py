@@ -78,7 +78,7 @@ def _plan(work: Path, *, company: dict[str, Any] | None, brief: str, seconds: fl
     if plan_file.is_file():
         return StudioPlan.from_json(plan_file.read_text(encoding="utf-8"))
     plan = plan_beats(chat=free_chat(), company=company, prompt=brief, seconds=seconds, language=language,
-                      words_per_second=2.6, with_visuals=True,
+                      words_per_second=2.4, with_visuals=True,
                       fallback_script=offline_script(brief, company, language))
     plan = replace(plan, beats=tuple(replace(b, set_name=f"scene{i}") for i, b in enumerate(plan.beats)))
     plan_file.write_text(plan.to_json(), encoding="utf-8")
@@ -150,7 +150,8 @@ def render_scene_video(
 
     def render(style: str) -> None:
         tl = build_scene_timeline(plan=plan, words=words, loudness=loudness, audio_seconds=voice_seconds,
-                                  company=company, aspect_ratio=aspect_ratio, backdrops=backdrops, style=style)
+                                  company=company, aspect_ratio=aspect_ratio, backdrops=backdrops, style=style,
+                                  target_seconds=float(seconds))
         feeder = make_feeder(style, tl, character=character or voice_gender, ffmpeg_exe=compositor.ffmpeg_exe(),
                              print_seconds=PRINT_SECONDS)
         write_timeline_json(tl, output_path.with_name(f"{output_path.stem}_timeline.json"))

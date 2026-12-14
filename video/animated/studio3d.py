@@ -363,6 +363,7 @@ class Studio3DTimeline:
         face_track: Any = None,
         mouth: str | None = None,
         bg_character: bool = False,
+        target_seconds: float | None = None,
     ) -> None:
         self.plan = plan
         # Scene videos whose moving background has its own character (2D / 3D styles): the invoice goes to
@@ -390,7 +391,12 @@ class Studio3DTimeline:
         self.square = abs(width - height) < 10
         self.arabic = plan.language == "ar" or contains_arabic(plan.script)
         last_end = words[-1].end if words else audio_seconds
-        self.total = max(audio_seconds, last_end) + END_HOLD
+        voice_end = max(audio_seconds, last_end)
+        if target_seconds is not None:
+            # Keep the CTA hold inside the requested target duration whenever possible.
+            self.total = min(voice_end + END_HOLD, float(target_seconds)) if voice_end < float(target_seconds) else voice_end + 0.35
+        else:
+            self.total = voice_end + END_HOLD
         self.n_frames = int(math.ceil(self.total * fps))
         env = np.zeros(self.n_frames, dtype=np.float32)
         env[: min(self.n_frames, len(loudness))] = loudness[: self.n_frames]

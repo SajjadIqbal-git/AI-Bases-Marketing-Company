@@ -45,25 +45,34 @@ class ThreeRenderError(RuntimeError):
     """The headless browser or the 3D page failed."""
 
 
-def find_browser() -> str | None:
-    """Path of a Chromium browser for headless rendering (BROWSER_PATH, Edge, Chrome, Chromium), or None."""
-    env = browser_path()
-    if env and Path(env).is_file():
-        return env
+def find_browsers() -> list[str]:
+    """All usable Chromium browsers in priority order (BROWSER_PATH, Chrome, Edge, Chromium)."""
+    found: list[str] = []
+    def _add(p: str | Path | None) -> None:
+        if not p:
+            return
+        s = str(p)
+        if Path(s).is_file() and s not in found:
+            found.append(s)
+
+    _add(browser_path())
     cands = [
-        Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Microsoft/Edge/Application/msedge.exe",
-        Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Microsoft/Edge/Application/msedge.exe",
         Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Google/Chrome/Application/chrome.exe",
         Path(os.environ.get("LOCALAPPDATA", "")) / "Google/Chrome/Application/chrome.exe",
+        Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Microsoft/Edge/Application/msedge.exe",
+        Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Microsoft/Edge/Application/msedge.exe",
     ]
     for c in cands:
-        if c.is_file():
-            return str(c)
-    for name in ("msedge", "microsoft-edge", "google-chrome", "chrome", "chromium", "chromium-browser"):
-        hit = shutil.which(name)
-        if hit:
-            return hit
-    return None
+        _add(c)
+    for name in ("google-chrome", "chrome", "chromium", "chromium-browser", "msedge", "microsoft-edge"):
+        _add(shutil.which(name))
+    return found
+
+
+def find_browser() -> str | None:
+    """Path of a Chromium browser for headless rendering (BROWSER_PATH, Chrome, Edge, Chromium), or None."""
+    browsers = find_browsers()
+    return browsers[0] if browsers else None
 
 
 class _QuietHandler(http.server.SimpleHTTPRequestHandler):
@@ -85,9 +94,9 @@ class ThreeRenderer:
     def __init__(self, width: int, height: int, config: dict[str, Any], *, timeout: float = 60.0) -> None:
         from websockets.sync.client import connect
 
-        exe = find_browser()
-        if exe is None:
-            raise ThreeRenderError("No Chromium browser found (install Edge or Chrome, or set BROWSER_PATH).")
+        browsers = find_browsers()
+        if not browsers:
+            raise ThreeRenderError("No Chromium browser found (install Chrome or Edge, or set BROWSER_PATH).")
         if not (ASSETS_3D / "vendor" / "three.module.min.js").is_file():
             raise ThreeRenderError("assets/3d/vendor/three.module.min.js is missing.")
         self.width, self.height = width, height
@@ -100,37 +109,63 @@ class ThreeRenderer:
         self.httpd = _Server(("127.0.0.1", 0), handler)
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
         port = self.httpd.server_address[1]
-        self.profile = Path(tempfile.mkdtemp(prefix="three3d-"))
-        args = [exe, "--headless=new", "--remote-debugging-port=0", f"--user-data-dir={self.profile}",
+        self.profile = None
+        self.proc = None
+        self.ws = None
+        self._stderr_path: Path | None = None
+        self._id = 0
+        last_err: Exception | None = None
+        for exe in browsers:
+            self.profile = Path(tempfile.mkdtemp(prefix="three3d-"))
+            self._stderr_path = self.profile / "browser_stderr.log"
+            args = [
+                exe, "--headless=new", "--remote-debugging-port=0", f"--user-data-dir={self.profile}",
+                "--no-sandbox", "--disable-gpu-sandbox", "--disable-dev-shm-usage",
                 "--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist",
                 "--no-first-run", "--no-default-browser-check", "--disable-extensions", "--mute-audio",
                 "--hide-scrollbars", "--disable-background-timer-throttling", "--disable-renderer-backgrounding",
-                f"--window-size={rw},{rh}", "about:blank"]
-        self.proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        self.ws = None
-        self._id = 0
-        try:
-            dt_port = self._devtools_port(timeout)
-            page_ws = self._page_ws(dt_port, timeout)
-            # Entered as a context manager (websockets >= 17.1 warns otherwise); close() closes it.
-            self.ws = connect(page_ws, max_size=None, open_timeout=timeout).__enter__()
-            self._call("Page.enable")
-            self._call("Emulation.setDeviceMetricsOverride",
-                       {"width": rw, "height": rh, "deviceScaleFactor": 1, "mobile": False})
-            self._call("Page.navigate", {"url": f"http://127.0.0.1:{port}/scene.html"})
-            deadline = time.monotonic() + timeout
-            while self._eval("window.__ready === true") is not True:
-                if time.monotonic() > deadline:
-                    raise ThreeRenderError(f"3D page did not load: {self._eval('window.__error || null')}")
-                time.sleep(0.1)
-            cfg = dict(config, width=rw, height=rh)
-            err = self._eval(f"window.initScene({json.dumps(cfg)})", await_promise=True)
-            if err:
-                raise ThreeRenderError(f"3D scene init failed: {err}")
-            self.info = self._eval("window.sceneInfo()") or {}
-        except Exception:
+                f"--window-size={rw},{rh}", "about:blank",
+            ]
+            try:
+                self._stderr_file = open(self._stderr_path, "wb")
+                self.proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=self._stderr_file)
+                dt_port = self._devtools_port(timeout)
+                page_ws = self._page_ws(dt_port, timeout)
+                # Entered as a context manager (websockets >= 17.1 warns otherwise); close() closes it.
+                self.ws = connect(page_ws, max_size=None, open_timeout=timeout).__enter__()
+                self._call("Page.enable")
+                self._call("Emulation.setDeviceMetricsOverride",
+                           {"width": rw, "height": rh, "deviceScaleFactor": 1, "mobile": False})
+                self._call("Page.navigate", {"url": f"http://127.0.0.1:{port}/scene.html"})
+                deadline = time.monotonic() + timeout
+                while self._eval("window.__ready === true") is not True:
+                    if time.monotonic() > deadline:
+                        raise ThreeRenderError(f"3D page did not load: {self._eval('window.__error || null')}")
+                    time.sleep(0.1)
+                cfg = dict(config, width=rw, height=rh)
+                err = self._eval(f"window.initScene({json.dumps(cfg)})", await_promise=True)
+                if err:
+                    raise ThreeRenderError(f"3D scene init failed: {err}")
+                self.info = self._eval("window.sceneInfo()") or {}
+                last_err = None
+                break
+            except Exception as exc:
+                last_err = exc
+                logger.warning("3D browser %s failed (%s); trying next if available.", exe, exc)
+                self._close_browser_only()
+        if last_err is not None:
             self.close()
-            raise
+            raise last_err
+
+    def _stderr_snippet(self) -> str:
+        p = getattr(self, "_stderr_path", None)
+        if p and p.is_file():
+            try:
+                txt = p.read_text(encoding="utf-8", errors="replace").strip()
+                return f" stderr: {txt[-300:]}" if txt else ""
+            except Exception:  # noqa: BLE001
+                pass
+        return ""
 
     # -- DevTools plumbing
     def _devtools_port(self, timeout: float) -> int:
@@ -138,13 +173,13 @@ class ThreeRenderer:
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             if self.proc.poll() is not None:
-                raise ThreeRenderError(f"Browser exited early (code {self.proc.returncode}).")
+                raise ThreeRenderError(f"Browser exited early (code {self.proc.returncode}).{self._stderr_snippet()}")
             if f.is_file():
                 txt = f.read_text(encoding="utf-8", errors="replace").split()
                 if txt and txt[0].isdigit():
                     return int(txt[0])
             time.sleep(0.05)
-        raise ThreeRenderError("Browser did not open its DevTools port.")
+        raise ThreeRenderError(f"Browser did not open its DevTools port.{self._stderr_snippet()}")
 
     def _page_ws(self, port: int, timeout: float) -> str:
         import httpx
@@ -196,8 +231,7 @@ class ThreeRenderer:
             img = img.resize((self.width, self.height), Image.Resampling.BICUBIC)
         return img.convert("RGB")
 
-    def close(self) -> None:
-        """Close the page, kill the browser, stop the file server and delete the temporary profile."""
+    def _close_browser_only(self) -> None:
         try:
             if self.ws is not None:
                 self.ws.close()
@@ -210,14 +244,27 @@ class ThreeRenderer:
                 self.proc.wait(timeout=10)
             except Exception:  # noqa: BLE001
                 pass
+        self.proc = None
+        sf = getattr(self, "_stderr_file", None)
+        if sf is not None:
+            try:
+                sf.close()
+            except Exception:  # noqa: BLE001
+                pass
+            self._stderr_file = None
+        profile = getattr(self, "profile", None)
+        if profile is not None:
+            shutil.rmtree(profile, ignore_errors=True)
+            self.profile = None
+
+    def close(self) -> None:
+        """Close the page, kill the browser, stop the file server and delete the temporary profile."""
+        self._close_browser_only()
         try:
             self.httpd.shutdown()
             self.httpd.server_close()
         except Exception:  # noqa: BLE001
             pass
-        profile = getattr(self, "profile", None)
-        if profile is not None:
-            shutil.rmtree(profile, ignore_errors=True)
 
 
 def _hex(rgb: tuple[int, int, int]) -> str:

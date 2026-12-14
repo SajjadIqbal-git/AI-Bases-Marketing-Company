@@ -51,6 +51,54 @@ def choose_environment(text: str, *, previous: str | None = None) -> str:
     return "office"
 
 
+CHARACTER_PRESETS = (
+    "male_thobe_shemagh",
+    "male_thobe_ghutra",
+    "male_suit",
+    "male_bisht",
+    "female_abaya_navy",
+    "female_abaya_slate",
+)
+
+
+def choose_character(text: str, *, default_kind: str = "male", previous: str | None = None) -> str:
+    """Pick a Saudi-context character preset matching the scene description.
+
+    Preserves ``previous`` when the scene doesn't introduce a different person, so connected
+    scenes keep the same character appearance and outfits change only when the story calls for it.
+    """
+    low = (text or "").lower()
+    wants_female = bool(re.search(r"\b(female|woman|women|abaya|hijab|niqab|she|her|consultant woman)\b", low))
+    wants_male = bool(re.search(r"\b(male|man|men|thobe|shemagh|ghutra|agal|he|his|bisht)\b", low))
+
+    if wants_female and not wants_male:
+        if previous in ("female_abaya_navy", "female_abaya_slate"):
+            return previous
+        return "female_abaya_navy"
+
+    if wants_male and not wants_female:
+        if "suit" in low:
+            return "male_suit"
+        if "bisht" in low:
+            return "male_bisht"
+        if "ghutra" in low:
+            return "male_thobe_ghutra"
+        if "shemagh" in low:
+            return "male_thobe_shemagh"
+        if previous in ("male_thobe_shemagh", "male_thobe_ghutra", "male_suit", "male_bisht"):
+            return previous
+        return "male_thobe_shemagh"
+
+    if "suit" in low:
+        return "male_suit"
+    if "bisht" in low:
+        return "male_bisht"
+
+    if previous in CHARACTER_PRESETS:
+        return previous
+    return "female_abaya_navy" if default_kind == "female" else "male_thobe_shemagh"
+
+
 @dataclass
 class BeatPerformance:
     """One scene's setting, camera shot, character placement and gestures."""
@@ -65,13 +113,14 @@ class BeatPerformance:
     prop: str = ""
     prop_t: float = 0.0
     kind: str = "point"
+    character: str = "male_thobe_shemagh"
     gestures: list[GestureEvent] = field(default_factory=list)
 
     def to_json(self) -> dict[str, Any]:
         """JSON form (the 3D page and the timeline file read it)."""
         return {"index": self.index, "env": self.env, "shot": self.shot, "start": round(self.t0, 3),
                 "end": round(self.t1, 3), "charX": self.char_x, "facing": self.facing, "prop": self.prop,
-                "propT": round(self.prop_t, 3), "kind": self.kind,
+                "propT": round(self.prop_t, 3), "kind": self.kind, "character": self.character,
                 "gestures": [{"start": round(g.start, 3), "end": round(g.end, 3), "arm": g.arm, "kind": g.kind,
                               "count": g.count, "steps": [round(s, 3) for s in g.steps]} for g in self.gestures]}
 
@@ -79,20 +128,24 @@ class BeatPerformance:
 _SHOTS = ("medium", "wide", "close", "low")
 
 
-def plan_performance(tl: Any, *, print_seconds: float = 1.5) -> list[BeatPerformance]:
+def plan_performance(tl: Any, *, print_seconds: float = 1.5, default_character: str = "male") -> list[BeatPerformance]:
     """Per-scene choreography for a built ``Studio3DTimeline`` (scene mode)."""
     out: list[BeatPerformance] = []
     prev_env: str | None = None
+    prev_char: str | None = None
     for i, st in enumerate(tl.beats):
         b = st.beat
-        env = choose_environment(f"{b.visual} {b.say}", previous=prev_env)
+        scene_text = f"{b.visual} {b.say}"
+        env = choose_environment(scene_text, previous=prev_env)
         if st.prop == "invoice" and env not in ("shop", "office"):
             env = "shop" if choose_environment(b.say) == "shop" else "office"
         prev_env = env
+        char_preset = choose_character(scene_text, default_kind=default_character, previous=prev_char)
+        prev_char = char_preset
         t0, t1 = st.t0, st.t1
         dur = max(0.6, t1 - t0)
         shot = "wide" if b.kind == "cta" else ("medium" if b.kind == "hook" else _SHOTS[i % len(_SHOTS)])
-        perf = BeatPerformance(i, env, shot, t0, t1, prop=st.prop, prop_t=st.prop_t, kind=b.kind)
+        perf = BeatPerformance(i, env, shot, t0, t1, prop=st.prop, prop_t=st.prop_t, kind=b.kind, character=char_preset)
         portrait = getattr(tl, "portrait", True)
         if not portrait:
             # Landscape / square: the text column is on one side, the character stands on the other.

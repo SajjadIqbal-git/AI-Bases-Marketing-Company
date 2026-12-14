@@ -42,7 +42,7 @@ def word_timings(voice: Path, script: str, *, language: str = "en") -> tuple[lis
 
 def build_scene_timeline(*, plan: Any, words: list[Any], loudness: np.ndarray, audio_seconds: float,
                          company: dict[str, Any] | None, aspect_ratio: str, backdrops: dict[str, Path] | None = None,
-                         style: str = "realistic") -> Any:
+                         style: str = "realistic", target_seconds: float | None = None) -> Any:
     """Voice-locked timeline of a scene video (no presenter). ``style`` "2d" / "3d" reserves room for the
     drawn character (the printed invoice moves aside for it)."""
     from video.animated.studio3d import Studio3DTimeline
@@ -50,7 +50,7 @@ def build_scene_timeline(*, plan: Any, words: list[Any], loudness: np.ndarray, a
     width, height = frame_size(aspect_ratio)
     tl = Studio3DTimeline(plan=plan, words=words, loudness=loudness, pack=None, backdrops=dict(backdrops or {}),
                           brand=brand_for(company), width=width, height=height, audio_seconds=audio_seconds,
-                          bg_character=style in ("2d", "3d"))
+                          bg_character=style in ("2d", "3d"), target_seconds=target_seconds)
     tl.scene_style = style
     return tl
 
