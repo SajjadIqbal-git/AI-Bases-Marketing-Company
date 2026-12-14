@@ -48,7 +48,7 @@ const RESOLUTION_LABELS = {
   "768P": "720p",
   "1080P": "1080p",
 };
-const DURATION_OPTIONS = new Set(["auto", "5", "10", "15", "20", "30", "45"]);
+const DURATION_OPTIONS = new Set(["auto", "5", "10", "15", "20", "30", "40", "45", "60"]);
 const POLL_MIN_MS = 2500;
 const POLL_MAX_MS = 10000;
 const QUEUE_WARN_MS = 60000;
@@ -116,7 +116,7 @@ export default function VideoWorkspace({
   const [banner, setBanner] = useState(null);
   const [prompt, setPrompt] = useState("");
   const [selectedStyle, setSelectedStyle] = useState("realistic");
-  const [animationStyle, setAnimationStyle] = useState("anim_2d");
+  const [animationStyle, setAnimationStyle] = useState("anim_3d");
   const [cartoonCharacter, setCartoonCharacter] = useState("auto");
 
   const [durationSelect, setDurationSelect] = useState("15");
@@ -148,9 +148,10 @@ export default function VideoWorkspace({
   const [workerOnline, setWorkerOnline] = useState(true);
   const [voReady, setVoReady] = useState(true);
   const [animationStylesList, setAnimationStylesList] = useState([
-    { key: "anim_2d", label: "2D character animation" },
-    { key: "anim_3d", label: "3D character animation" },
-    { key: "anim_realistic", label: "Realistic stock + AI" },
+    { key: "anim_3d", label: "3D Character Animation" },
+    { key: "anim_2d", label: "2D Character Animation" },
+    { key: "anim_3d_motion", label: "3D Motion Graphics" },
+    { key: "anim_3d_explainer", label: "3D Corporate Explainer" },
   ]);
   const [cartoonCharactersList, setCartoonCharactersList] = useState([
     { key: "auto", label: "Auto (match the voiceover)" },
@@ -470,7 +471,7 @@ export default function VideoWorkspace({
           prompt: promptText,
           target_platform: selectedPlatformRef.current,
           video_mode: selectedStyle,
-          animation_style: selectedStyle === "animated" ? animationStyle || "anim_2d" : "anim_2d",
+          animation_style: selectedStyle === "animated" ? animationStyle || "anim_3d" : "anim_3d",
           duration: applyDuration || isCustomDurationInvalid() ? null : resolvedDurationValue(),
           aspect_ratio: aspectRatio,
           language,
@@ -1123,7 +1124,7 @@ export default function VideoWorkspace({
         aspect_ratio: aspectRatio,
         resolution: useFal ? chosenRes : "720P",
         cost_approved: needsApproval ? costApproved : true,
-        animation_style: isAnim ? animationStyle || "anim_2d" : "anim_2d",
+        animation_style: isAnim ? animationStyle || "anim_3d" : "",
         cartoon_character: cartoonCharacter || "auto",
         voiceover_language: voiceover,
         voiceover_provider: "auto",
@@ -1244,21 +1245,23 @@ export default function VideoWorkspace({
   const isAnim = selectedStyle === "animated";
   const engine = isAnim || freeMode;
   const showCharacter =
-    (isAnim && animationStyle !== "anim_realistic") ||
+    (isAnim && animationStyle !== "anim_3d_motion") ||
     (freeMode && selectedStyle === "talking_avatar");
 
   const freeEngineHint = useMemo(() => {
     if (!engine) return "";
-    const realistic =
-      selectedStyle === "realistic" || (isAnim && animationStyle === "anim_realistic");
-    const is3d = selectedStyle === "talking_avatar" || (isAnim && animationStyle === "anim_3d");
+    const realistic = selectedStyle === "realistic";
+    const is3d = selectedStyle === "talking_avatar" || (isAnim && animationStyle !== "anim_2d");
     if (realistic) {
-      return "Free: stock footage and AI images matched to each scene, with voiceover, captions and your branding. A 40-second video takes about 2 to 3 minutes.";
+      return "Free: stock footage and AI images matched to each scene, with voiceover, word-by-word captions and your branding. A 40-second video takes about 2 to 3 minutes.";
+    }
+    if (animationStyle === "anim_3d_motion") {
+      return "Free: 3D motion graphics with animated charts, dashboards, floating records, camera moves, captions and your branding.";
     }
     if (is3d) {
-      return "Free: a 3D character presents your script with hand gestures in moving 3D scenes, with camera moves, word-by-word captions and your branding. A 40-second video takes about 4 to 5 minutes.";
+      return "Free: 3D character animation presents your script with hand gestures in moving 3D scenes, with camera moves, word-by-word captions and your branding.";
     }
-    return "Free: a 2D character presents your script with gestures in illustrated scenes, with camera moves, word-by-word captions and your branding. A 40-second video takes about 2 minutes.";
+    return "Free: a 2D character presents your script with gestures in illustrated scenes, with camera moves, word-by-word captions and your branding.";
   }, [engine, selectedStyle, isAnim, animationStyle]);
 
   const providerStatusHint = useMemo(() => {
@@ -1287,15 +1290,28 @@ export default function VideoWorkspace({
   const jobMeta =
     platformsMap[jobSettings.target_platform || activeJob?.target_platform || selectedPlatform] ||
     meta;
+  const animNames = {
+    anim_3d: "3D Character Animation",
+    anim_2d: "2D Character Animation",
+    anim_3d_motion: "3D Motion Graphics",
+    anim_3d_explainer: "3D Corporate Explainer",
+    character_3d: "3D Character Animation",
+    cartoon_character: "2D Character Animation",
+  };
+  const isAnimJob =
+    activeJob &&
+    (activeJob.generation_mode === "animated" || jobSettings.video_mode === "animated");
+  const jobAnimLabel = isAnimJob
+    ? animNames[jobSettings.animation_style] || "3D Character Animation"
+    : "Not applicable";
   const jobStyleLabel = activeJob
-    ? activeJob.generation_mode === "animated"
-      ? jobSettings.animation_style === "cartoon_character"
-        ? "Animated Video (cartoon character)"
-        : jobSettings.animation_style === "character_3d"
-          ? "Animated Video (3D presenter)"
-          : "Animated Video"
+    ? isAnimJob
+      ? jobSettings.animation_style === "anim_2d" ||
+        jobSettings.animation_style === "cartoon_character"
+        ? "2D Animated Video"
+        : "3D Animated Video"
       : activeJob.generation_mode === "talking_avatar"
-        ? "Talking presenter"
+        ? "Talking Presenter"
         : "Realistic AI Video"
     : "";
 
@@ -1608,7 +1624,9 @@ export default function VideoWorkspace({
                   <option value="15">15 seconds</option>
                   <option value="20">20 seconds</option>
                   <option value="30">30 seconds</option>
+                  <option value="40">40 seconds</option>
                   <option value="45">45 seconds</option>
+                  <option value="60">60 seconds</option>
                   <option value="custom">Custom (5 to 60 seconds)</option>
                 </select>
               </label>
@@ -1894,7 +1912,7 @@ export default function VideoWorkspace({
               </strong>
               <span className="block text-muted text-[0.8125rem]">
                 {activeJob
-                  ? `${jobMeta.display_name}, ${jobStyleLabel.toLowerCase()}`
+                  ? `${jobMeta.display_name} · Style: ${jobStyleLabel} · Animation: ${jobAnimLabel}`
                   : `${meta.display_name} video`}
               </span>
             </div>

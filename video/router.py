@@ -9,7 +9,7 @@ import urllib.parse
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
@@ -581,25 +581,29 @@ REEL_MAX_SECONDS = 60
 # The free video engine (video_engine): script + voice on free tiers, everything rendered on this server.
 FREE_ENGINE_PROVIDER = "free_engine"
 FREE_ENGINE_MODEL = "free/scene-video-v1"
-# Styles of the Animated card (always made by video_engine.pipeline, never the old text-slide renderer).
+# Styles of the Animated card (always made by video_engine.pipeline, never realistic stock footage).
 ENGINE_ANIMATION_STYLES: dict[str, str] = {
-    "anim_2d": "2D character animation",
-    "anim_3d": "3D character animation",
-    "anim_realistic": "Realistic stock + AI",
+    "anim_3d": "3D Character Animation",
+    "anim_2d": "2D Character Animation",
+    "anim_3d_motion": "3D Motion Graphics",
+    "anim_3d_explainer": "3D Corporate Explainer",
 }
 
 
 def free_engine_style(video_mode: str, generation_mode: str, animation_style: str) -> str:
     """Which engine style ("realistic" | "2d" | "3d") a Create-page request maps to.
 
-    Talking presenter -> 3D character presenter. Animated -> the chosen style; the old motion-graphics and
-    cartoon styles had no real character, so they get the 2D character. Everything else -> realistic."""
+    Talking presenter -> 3D character presenter. Animated -> strictly 2D or 3D animation (never realistic
+    stock footage). Everything else -> realistic."""
     if generation_mode == "talking_avatar":
         return "3d"
     if video_mode == "animated" or generation_mode == "animated":
         if animation_style == "anim_realistic":
-            return "realistic"
-        return "3d" if animation_style in ("anim_3d", CHARACTER_3D_STYLE) else "2d"
+            raise HTTPException(
+                status_code=400,
+                detail="Realistic stock + AI is not allowed under Animated Video. Select Realistic AI Video mode instead.",
+            )
+        return "2d" if animation_style == "anim_2d" else "3d"
     return "realistic"
 
 

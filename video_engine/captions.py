@@ -84,6 +84,42 @@ class PlatformPost:
 
 _TAG = re.compile(r"#?([\w؀-ۿ]+)")
 
+# Context-aware patterns detecting internal video-production prompts leaked into captions.
+_PRODUCTION_LEAK_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("generate_video", re.compile(r"\b(?:generate|create|produce|render)\s+(?:a|an|the)?\s*(?:[\w-]+\s+){0,5}video\b", re.I)),
+    ("animated_promo", re.compile(r"\b3d\s+animated\s+(?:corporate\s+)?(?:promotional\s+)?video\b", re.I)),
+    ("scene_label", re.compile(r"\bscene\s*[#:]?\s*\d+\s*[-–—:]", re.I)),
+    ("video_duration", re.compile(r"\b(?:video\s+duration|target\s+duration)\s*[:=]", re.I)),
+    ("animation_style", re.compile(r"\banimation\s+style\s*[:=]", re.I)),
+    ("camera_movement", re.compile(r"\bcamera\s+(?:movement|angle|pan|zoom)\s*[:=]", re.I)),
+    ("voiceover_instr", re.compile(r"\bvoiceover\s+(?:instructions?|script|direction)\s*[:=]", re.I)),
+    ("prompt_heading", re.compile(r"^\s*#{1,3}\s*(?:scene|storyboard|prompt|objective|instructions)\b", re.I | re.M)),
+)
+
+
+def contains_production_instructions(text: str) -> list[str]:
+    """Return list of leaked production-instruction pattern names found in ``text``."""
+    raw = str(text or "")
+    return [name for name, rx in _PRODUCTION_LEAK_PATTERNS if rx.search(raw)]
+
+
+def marketing_fallback_caption(company: dict[str, Any] | None, *, language: str = "en") -> dict[str, str]:
+    """Clean, publish-ready marketing caption built purely from the company profile (never from raw prompts)."""
+    company = company or {}
+    name = str(company.get("company_name") or "our team").strip()
+    what = str(company.get("what_they_do") or "professional advisory and business solutions").strip().rstrip(".")
+    if language == "ar":
+        return {
+            "hook": f"وضوح مالي. قرارات أقوى. نمو مستدام.",
+            "body": f"وراء كل عمل ناجح أساس مالي قوي. في {name} نساعد الشركات على تعزيز أدائها عبر {what}.",
+            "cta": f"تواصل مع {name} لاكتشاف كيف يمكننا دعم أعمالك.",
+        }
+    return {
+        "hook": "Financial Clarity. Stronger Decisions. Sustainable Growth.",
+        "body": f"Behind every successful business is a strong financial foundation. At {name}, we support organizations with {what}.",
+        "cta": f"Connect with {name} to explore how we can support your business.",
+    }
+
 
 def _clean_tags(raw: Any, limit: int | None = None) -> list[str]:
     tags: list[str] = []
@@ -206,9 +242,14 @@ def generate_platform_captions(
     for p in platforms:
         spec = PLATFORMS[p]
         d = posts_raw.get(p) or {}
+        composed = _compose(d)
+        if contains_production_instructions(composed):
+            logger.warning("Rejected %s caption containing production instructions; using clean marketing copy.", p)
+            fb = marketing_fallback_caption(company, language=language)
+            composed = _compose(fb)
         tags = _tiered_tags(d.get("hashtags"), spec["tags"], spec.get("fixed_tags"))
         title = _fit_title(d.get("title"), spec["title"]) if spec.get("title") else ""
-        out.append(_fit(PlatformPost(p, spec["label"], _compose(d), tags, title), spec["max_chars"]))
+        out.append(_fit(PlatformPost(p, spec["label"], composed, tags, title), spec["max_chars"]))
     return out
 
 

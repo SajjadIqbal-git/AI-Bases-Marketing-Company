@@ -85,7 +85,10 @@ STOPWORDS = frozenset("a an the of in on at to for with and or by from is are be
 # Stock clips with these tags never suit a business video unless the scene asks for them (stemmed forms).
 OFF_TOPIC_TAGS = frozenset(
     "cat kitten dog puppy pet animal bird horse fish wildlife insect baby toddler bikini swimsuit beach party "
-    "halloween christmas wedding alcohol beer wine cocktail".split()
+    "halloween christmas wedding alcohol beer wine cocktail "
+    "kaleidoscope fractal psychedelic trippy mandala abstract neon particles particle purple disco rave concert "
+    "fireworks galaxy nebula tunnel vj loop wallpaper colorful rainbow cartoon anime glitter sparkle bokeh "
+    "magic fantasy cosmic wormhole hypnotic".split()
 )
 
 
