@@ -261,48 +261,66 @@ def generate_platform_caption(
     language: str = "en",
 ) -> dict[str, Any]:
     """Extract an embedded caption if present, or generate distinct platform-tailored caption options."""
+    from video_engine.captions import contains_production_instructions, marketing_fallback_caption
+
     norm = normalize_platform(platform)
     brand = resolve_brand_guidelines(company)
     trend = get_platform_trend_context(norm, company, prompt)
     embedded = _extract_embedded_caption(prompt)
     core = _clean_topic_for_caption(prompt, brand)
+    if contains_production_instructions(prompt) or contains_production_instructions(core):
+        fb = marketing_fallback_caption(company, language=language)
+        core = ""
+    else:
+        fb = None
     tags = " ".join(trend["suggested_hashtags"])
 
     if norm == "linkedin":
-        opt_primary = (
-            f"{brand.official_name} Perspective: {core}\n\n"
-            f"Built for finance leaders and decision-makers seeking measurable compliance and clarity.\n\n"
-            f"{tags}"
-        )
-        opt_alt1 = (
-            f"Key considerations for {brand.official_name} clients: {core}\n\n"
-            f"Connect with our advisory team to plan ahead.\n\n{tags}"
-        )
-        opt_alt2 = f"{brand.official_name}: {core[:150]} {tags}"
+        if fb is not None:
+            opt_primary = f"{fb['hook']}\n\n{fb['body']}\n\n{fb['cta']}\n\n{tags}"
+            opt_alt1 = (
+                f"Building financial confidence for growing organizations.\n\n"
+                f"At {brand.official_name}, we deliver {brand.industry.lower()} built on accuracy, transparency, and strategic clarity.\n\n"
+                f"Connect with {brand.official_name} to strengthen your financial foundation.\n\n{tags}"
+            )
+            opt_alt2 = (
+                f"Strong financial governance turns complexity into confident decisions.\n\n"
+                f"Discover how {brand.official_name} supports sustainable growth across Saudi Arabia.\n\n{tags}"
+            )
+        else:
+            opt_primary = (
+                f"{brand.official_name} Perspective: {core}\n\n"
+                f"Built for finance leaders and decision-makers seeking measurable compliance and clarity.\n\n"
+                f"{tags}"
+            )
+            opt_alt1 = (
+                f"Key considerations for {brand.official_name} clients: {core}\n\n"
+                f"Connect with our advisory team to plan ahead.\n\n{tags}"
+            )
+            opt_alt2 = f"{brand.official_name}: {core[:150]} {tags}"
     elif norm == "facebook_page":
-        opt_primary = (
-            f"How {brand.official_name} helps your team move faster: {core}\n\n"
-            f"{trend['cta_style']}.\n\n{tags}"
-        )
+        topic_line = fb["body"] if fb is not None else f"How {brand.official_name} helps your team move faster: {core}"
+        opt_primary = f"{topic_line}\n\n{trend['cta_style']}.\n\n{tags}"
         opt_alt1 = (
-            f"{brand.official_name} — {core}\n\n"
+            f"{brand.official_name} — {fb['hook'] if fb is not None else core}\n\n"
             f"Message our team today to discuss how we can support your business.\n\n{tags}"
         )
-        opt_alt2 = f"Ready for clarity and compliance? {core[:150]}\n\n{tags}"
+        opt_alt2 = f"Ready for clarity and compliance? {fb['cta'] if fb is not None else core[:150]}\n\n{tags}"
     elif norm == "instagram_reels":
+        line = fb["hook"] if fb is not None else core
         opt_primary = (
-            f"Watch this quick takeaway from {brand.official_name}: {core}\n\n"
+            f"Watch this quick takeaway from {brand.official_name}: {line}\n\n"
             f"Save this Reel & follow for more insights.\n\n{tags}"
         )
-        opt_alt1 = f"{brand.official_name}: {core[:140]}\n\nSave & share with your team.\n\n{tags}"
-        opt_alt2 = f"3 things to know: {core[:140]}\n\n{tags}"
+        opt_alt1 = f"{brand.official_name}: {line[:140]}\n\nSave & share with your team.\n\n{tags}"
+        opt_alt2 = f"3 things to know from {brand.official_name}: {line[:120]}\n\n{tags}"
     elif norm == "tiktok":
-        short_core = core[:120]
+        short_core = (fb["hook"] if fb is not None else core)[:120]
         opt_primary = f"Stop scrolling if your business needs this: {short_core} {tags}"
         opt_alt1 = f"Quick breakdown from {brand.official_name}: {short_core} {tags}"
         opt_alt2 = f"What every business owner should know: {short_core} {tags}"
     else:  # twitter_x
-        short_core = core[:170]
+        short_core = (fb["hook"] if fb is not None else core)[:170]
         x_tags = " ".join(trend["suggested_hashtags"][:3])
         opt_primary = f"{brand.official_name}: {short_core} {x_tags}"
         opt_alt1 = f"{short_core} — {brand.official_name} {x_tags}"

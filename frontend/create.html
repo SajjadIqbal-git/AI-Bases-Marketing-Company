@@ -232,9 +232,10 @@
           <div class="video-grid" id="animatedOptions" hidden style="margin-top:0.875rem">
             <label>Animation style
               <select id="animationStyleSelect">
-                <option value="anim_2d" selected>2D character animation</option>
-                <option value="anim_3d">3D character animation</option>
-                <option value="anim_realistic">Realistic stock + AI</option>
+                <option value="anim_3d" selected>3D Character Animation</option>
+                <option value="anim_2d">2D Character Animation</option>
+                <option value="anim_3d_motion">3D Motion Graphics</option>
+                <option value="anim_3d_explainer">3D Corporate Explainer</option>
               </select>
             </label>
             <label id="cartoonCharacterWrap" hidden><span id="cartoonCharacterLabel">Cartoon character</span>
@@ -262,7 +263,9 @@
                 <option value="15" selected>15 seconds</option>
                 <option value="20">20 seconds</option>
                 <option value="30">30 seconds</option>
+                <option value="40">40 seconds</option>
                 <option value="45">45 seconds</option>
+                <option value="60">60 seconds</option>
                 <option value="custom">Custom (5 to 60 seconds)</option>
               </select>
             </label>
@@ -677,11 +680,13 @@ function selectStyle(style) {
  *  Presenter cards are too (the presenter is the 3D character). */
 function syncAnimatedOptions() {
   const isAnim = selectedStyle === "animated";
-  const style = $("animationStyleSelect").value;
+  const sel = $("animationStyleSelect");
+  if (isAnim && !sel.value) sel.value = "anim_3d";
+  const style = sel.value || "anim_3d";
   const engine = isAnim || freeMode;
-  const showCharacter = (isAnim && style !== "anim_realistic") || (freeMode && selectedStyle === "talking_avatar");
+  const showCharacter = (isAnim && style !== "anim_3d_motion") || (freeMode && selectedStyle === "talking_avatar");
   $("animatedOptions").hidden = !(isAnim || showCharacter);
-  $("animationStyleSelect").closest("label").hidden = !isAnim;
+  sel.closest("label").hidden = !isAnim;
   $("cartoonCharacterWrap").hidden = !showCharacter;
   $("cartoonCharacterLabel").textContent = "Character";
   $("cartoonStyleHint").hidden = true;
@@ -689,13 +694,15 @@ function syncAnimatedOptions() {
   const hint = $("freeEngineHint");
   hint.hidden = !engine;
   if (!engine) return;
-  const realistic = selectedStyle === "realistic" || (isAnim && style === "anim_realistic");
-  const is3d = selectedStyle === "talking_avatar" || (isAnim && style === "anim_3d");
+  const realistic = selectedStyle === "realistic";
+  const is3d = selectedStyle === "talking_avatar" || (isAnim && style !== "anim_2d");
   hint.textContent = realistic
     ? "Free: stock footage and AI images matched to each scene, with voiceover, word-by-word captions and your branding. A 40-second video takes about 2 to 3 minutes."
-    : is3d
-      ? "Free: a 3D character presents your script with hand gestures in moving 3D scenes, with camera moves, word-by-word captions and your branding. A 40-second video takes about 4 to 5 minutes."
-      : "Free: a 2D character presents your script with gestures in illustrated scenes, with camera moves, word-by-word captions and your branding. A 40-second video takes about 2 minutes.";
+    : style === "anim_3d_motion"
+      ? "Free: 3D motion graphics with animated charts, dashboards, floating records, camera moves, captions and your branding."
+      : is3d
+        ? "Free: 3D character animation presents your script with hand gestures in moving 3D scenes, with camera moves, word-by-word captions and your branding."
+        : "Free: a 2D character presents your script with gestures in illustrated scenes, with camera moves, word-by-word captions and your branding.";
 }
 
 function resolvedDurationValue() {
@@ -1012,12 +1019,21 @@ function renderJob(job) {
   selectedJobId = job.id;
   const s = job.settings || {};
   const meta = platformMeta(s.target_platform || job.target_platform || selectedPlatform);
-  const styleLabel = job.generation_mode === "animated"
-    ? (s.animation_style === "cartoon_character" ? "Animated Video (cartoon character)"
-      : s.animation_style === "character_3d" ? "Animated Video (3D presenter)" : "Animated Video")
-    : (job.generation_mode === "talking_avatar" ? "Talking presenter" : "Realistic AI Video");
+  const animNames = {
+    anim_3d: "3D Character Animation",
+    anim_2d: "2D Character Animation",
+    anim_3d_motion: "3D Motion Graphics",
+    anim_3d_explainer: "3D Corporate Explainer",
+    character_3d: "3D Character Animation",
+    cartoon_character: "2D Character Animation",
+  };
+  const isAnimJob = job.generation_mode === "animated" || s.video_mode === "animated";
+  const animLabel = isAnimJob ? (animNames[s.animation_style] || "3D Character Animation") : "Not applicable";
+  const styleLabel = isAnimJob
+    ? (s.animation_style === "anim_2d" || s.animation_style === "cartoon_character" ? "2D Animated Video" : "3D Animated Video")
+    : (job.generation_mode === "talking_avatar" ? "Talking Presenter" : "Realistic AI Video");
   $("activeJobHeader").textContent = `Video #${job.id}`;
-  $("activeJobPlatformLabel").textContent = `${meta.display_name}, ${styleLabel.toLowerCase()}`;
+  $("activeJobPlatformLabel").textContent = `${meta.display_name} · Style: ${styleLabel} · Animation: ${animLabel}`;
   updateProgressUI(job.status);
   const cancelBtn = $("cancelJobBtn");
   cancelBtn.hidden = TERMINAL_STATUSES.includes(job.status);
@@ -1191,7 +1207,7 @@ async function fetchPlan(applyDuration) {
         prompt,
         target_platform: selectedPlatform,
         video_mode: selectedStyle,
-        animation_style: selectedStyle === "animated" ? ($("animationStyleSelect").value || "anim_2d") : "anim_2d",
+        animation_style: selectedStyle === "animated" ? ($("animationStyleSelect").value || "anim_3d") : "anim_3d",
         duration: applyDuration || customDurationInvalid() ? null : resolvedDurationValue(),
         aspect_ratio: $("aspectSelect").value,
         language: $("languageSelect").value,
@@ -1343,7 +1359,7 @@ async function submitVideoJob() {
     aspect_ratio: $("aspectSelect").value,
     resolution: useFal ? falRes : "720P",
     cost_approved: needsApproval ? $("costApproveCheck").checked : true,
-    animation_style: isAnim ? ($("animationStyleSelect").value || "anim_2d") : "anim_2d",
+    animation_style: isAnim ? ($("animationStyleSelect").value || "anim_3d") : "",
     cartoon_character: $("cartoonCharacterSelect").value || "auto",
     voiceover_language: $("voiceoverSelect").value,
     voiceover_provider: "auto",
