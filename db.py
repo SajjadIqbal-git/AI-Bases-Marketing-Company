@@ -256,6 +256,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
         if col not in columns:
             conn.execute(sql)
     _migrate_social(conn)
+    _migrate_tenant_foundation(conn)
 
 
 def _add_columns(conn: sqlite3.Connection, table: str, columns: dict[str, str]) -> set[str]:
@@ -329,9 +330,7 @@ def create_company(
             INSERT INTO companies (
                 email, password_hash, company_name, what_they_do, audience,
                 offer, proof, voice, brand_colors, website, created_at, is_admin
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                      -- The first company ever registered becomes the workspace admin.
-                      CASE WHEN EXISTS (SELECT 1 FROM companies WHERE is_admin = 1) THEN 0 ELSE 1 END)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
             """,
             (
                 email,
@@ -940,3 +939,639 @@ def _draft_from_row(row: sqlite3.Row | None) -> dict[str, Any] | None:
     except json.JSONDecodeError:
         data["quality_report"] = None
     return data
+
+
+# ------------------------------------------------------------------------------------------
+# Multi-tenant creative foundation (additive migration + tenant-isolated CRUD helpers)
+# ------------------------------------------------------------------------------------------
+
+TENANT_FOUNDATION_SCHEMA = """
+CREATE TABLE IF NOT EXISTS projects (
+    id INTEGER PRIMARY KEY,
+    company_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    objective TEXT,
+    status TEXT NOT NULL DEFAULT 'active',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (company_id) REFERENCES companies(id),
+    UNIQUE (company_id, id)
+);
+CREATE INDEX IF NOT EXISTS idx_projects_company ON projects(company_id, status, id DESC);
+
+CREATE TABLE IF NOT EXISTS company_brand_assets (
+    id INTEGER PRIMARY KEY,
+    company_id INTEGER NOT NULL,
+    asset_type TEXT NOT NULL,
+    label TEXT,
+    storage_key TEXT NOT NULL,
+    content_type TEXT,
+    sha256 TEXT,
+    is_active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (company_id) REFERENCES companies(id)
+);
+CREATE INDEX IF NOT EXISTS idx_brand_assets_company ON company_brand_assets(company_id, asset_type, is_active);
+
+CREATE TABLE IF NOT EXISTS characters (
+    id INTEGER PRIMARY KEY,
+    company_id INTEGER NOT NULL,
+    project_id INTEGER,
+    name TEXT NOT NULL,
+    role TEXT,
+    gender TEXT,
+    cultural_context TEXT,
+    personality TEXT,
+    voice_config_json TEXT,
+    restrictions_json TEXT,
+    active_version_id INTEGER,
+    status TEXT NOT NULL DEFAULT 'active',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (company_id) REFERENCES companies(id),
+    FOREIGN KEY (company_id, project_id) REFERENCES projects(company_id, id),
+    UNIQUE (company_id, id)
+);
+CREATE INDEX IF NOT EXISTS idx_characters_company ON characters(company_id, project_id, status);
+
+CREATE TABLE IF NOT EXISTS character_versions (
+    id INTEGER PRIMARY KEY,
+    company_id INTEGER NOT NULL,
+    character_id INTEGER NOT NULL,
+    version_number INTEGER NOT NULL,
+    appearance_description TEXT NOT NULL,
+    clothing_json TEXT,
+    accessories_json TEXT,
+    dialogue_style TEXT,
+    approved INTEGER NOT NULL DEFAULT 0,
+    approved_at TEXT,
+    change_note TEXT,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (company_id) REFERENCES companies(id),
+    FOREIGN KEY (company_id, character_id) REFERENCES characters(company_id, id),
+    UNIQUE (company_id, character_id, version_number),
+    UNIQUE (company_id, id)
+);
+CREATE INDEX IF NOT EXISTS idx_char_versions_char ON character_versions(company_id, character_id, version_number DESC);
+
+CREATE TABLE IF NOT EXISTS character_assets (
+    id INTEGER PRIMARY KEY,
+    company_id INTEGER NOT NULL,
+    character_id INTEGER NOT NULL,
+    version_id INTEGER,
+    view_type TEXT NOT NULL,
+    storage_key TEXT NOT NULL,
+    content_type TEXT,
+    sha256 TEXT,
+    is_active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (company_id) REFERENCES companies(id),
+    FOREIGN KEY (company_id, character_id) REFERENCES characters(company_id, id),
+    FOREIGN KEY (company_id, version_id) REFERENCES character_versions(company_id, id)
+);
+CREATE INDEX IF NOT EXISTS idx_char_assets_char ON character_assets(company_id, character_id, view_type);
+
+CREATE TABLE IF NOT EXISTS creative_memory (
+    id INTEGER PRIMARY KEY,
+    company_id INTEGER NOT NULL,
+    project_id INTEGER,
+    memory_type TEXT NOT NULL,
+    memory_key TEXT NOT NULL,
+    value_json TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT 'user',
+    source_job_id INTEGER,
+    is_approved INTEGER NOT NULL DEFAULT 0,
+    is_locked INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (company_id) REFERENCES companies(id),
+    FOREIGN KEY (company_id, project_id) REFERENCES projects(company_id, id),
+    FOREIGN KEY (source_job_id) REFERENCES video_jobs(id)
+);
+CREATE INDEX IF NOT EXISTS idx_creative_memory_lookup
+    ON creative_memory(company_id, project_id, memory_type, is_locked);
+"""
+
+
+def _migrate_tenant_foundation(conn: sqlite3.Connection) -> None:
+    """Safely and idempotently apply additive multi-tenant tables, columns, and BlueLedger seed."""
+    conn.executescript(TENANT_FOUNDATION_SCHEMA)
+    # Check existing columns before adding nullable project_id to legacy tables.
+    _add_columns(conn, "drafts", {"project_id": "INTEGER NULL"})
+    _add_columns(conn, "video_jobs", {"project_id": "INTEGER NULL"})
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_drafts_project ON drafts(company_id, project_id, id DESC)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_video_jobs_project ON video_jobs(company_id, project_id, id DESC)")
+
+    # Seed the existing BlueLedger logo ONLY for its existing company record (never other tenants).
+    logo_rel = "assets/brands/blueledger-logo.png"
+    logo_file = Path(__file__).resolve().parent / logo_rel
+    if logo_file.is_file():
+        row = conn.execute(
+            "SELECT id FROM companies WHERE LOWER(company_name) LIKE '%blueledger%' ORDER BY id ASC LIMIT 1"
+        ).fetchone()
+        if row:
+            bl_company_id = int(row["id"])
+            existing = conn.execute(
+                "SELECT id FROM company_brand_assets WHERE company_id = ? AND asset_type = 'logo' AND is_active = 1 LIMIT 1",
+                (bl_company_id,),
+            ).fetchone()
+            if not existing:
+                now = _now()
+                conn.execute(
+                    """
+                    INSERT INTO company_brand_assets (
+                        company_id, asset_type, label, storage_key, content_type, is_active, created_at, updated_at
+                    ) VALUES (?, 'logo', 'Official BlueLedger Logo', ?, 'image/png', 1, ?, ?)
+                    """,
+                    (bl_company_id, logo_rel, now, now),
+                )
+
+
+def _assert_project_owned(conn: sqlite3.Connection, company_id: int, project_id: int | None) -> None:
+    if project_id is None:
+        return
+    row = conn.execute(
+        "SELECT id FROM projects WHERE id = ? AND company_id = ?",
+        (int(project_id), int(company_id)),
+    ).fetchone()
+    if not row:
+        raise ValueError(f"Project {project_id} does not belong to company {company_id}.")
+
+
+def _assert_character_owned(conn: sqlite3.Connection, company_id: int, character_id: int) -> None:
+    row = conn.execute(
+        "SELECT id FROM characters WHERE id = ? AND company_id = ?",
+        (int(character_id), int(company_id)),
+    ).fetchone()
+    if not row:
+        raise ValueError(f"Character {character_id} does not belong to company {company_id}.")
+
+
+def _assert_version_owned(conn: sqlite3.Connection, company_id: int, character_id: int, version_id: int | None) -> None:
+    if version_id is None:
+        return
+    row = conn.execute(
+        "SELECT id FROM character_versions WHERE id = ? AND character_id = ? AND company_id = ?",
+        (int(version_id), int(character_id), int(company_id)),
+    ).fetchone()
+    if not row:
+        raise ValueError(
+            f"Character version {version_id} does not belong to character {character_id} and company {company_id}."
+        )
+
+
+def _assert_job_owned(conn: sqlite3.Connection, company_id: int, job_id: int | None) -> None:
+    if job_id is None:
+        return
+    row = conn.execute(
+        "SELECT id FROM video_jobs WHERE id = ? AND company_id = ?",
+        (int(job_id), int(company_id)),
+    ).fetchone()
+    if not row:
+        raise ValueError(f"Video job {job_id} does not belong to company {company_id}.")
+
+
+# -- Projects
+def create_project(company_id: int, *, name: str, objective: str = "", status: str = "active") -> dict[str, Any]:
+    now = _now()
+    with session() as conn:
+        cur = conn.execute(
+            "INSERT INTO projects (company_id, name, objective, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+            (int(company_id), name.strip(), objective.strip(), status, now, now),
+        )
+        row = conn.execute("SELECT * FROM projects WHERE id = ? AND company_id = ?", (cur.lastrowid, int(company_id))).fetchone()
+    return dict(row)
+
+
+def get_project(project_id: int, company_id: int) -> dict[str, Any] | None:
+    with session() as conn:
+        row = conn.execute("SELECT * FROM projects WHERE id = ? AND company_id = ?", (int(project_id), int(company_id))).fetchone()
+    return dict(row) if row else None
+
+
+def list_projects(company_id: int, *, status: str | None = None) -> list[dict[str, Any]]:
+    with session() as conn:
+        if status:
+            rows = conn.execute(
+                "SELECT * FROM projects WHERE company_id = ? AND status = ? ORDER BY id DESC",
+                (int(company_id), status),
+            ).fetchall()
+        else:
+            rows = conn.execute("SELECT * FROM projects WHERE company_id = ? ORDER BY id DESC", (int(company_id),)).fetchall()
+    return [dict(r) for r in rows]
+
+
+def update_project(project_id: int, company_id: int, **fields: Any) -> bool:
+    allowed = {"name", "objective", "status"}
+    updates = {k: v for k, v in fields.items() if k in allowed}
+    if not updates:
+        return False
+    updates["updated_at"] = _now()
+    cols = ", ".join(f"{k} = ?" for k in updates)
+    vals = list(updates.values()) + [int(project_id), int(company_id)]
+    with session() as conn:
+        cur = conn.execute(f"UPDATE projects SET {cols} WHERE id = ? AND company_id = ?", vals)
+    return cur.rowcount > 0
+
+
+def delete_project(project_id: int, company_id: int) -> bool:
+    with session() as conn:
+        cur = conn.execute("DELETE FROM projects WHERE id = ? AND company_id = ?", (int(project_id), int(company_id)))
+    return cur.rowcount > 0
+
+
+# -- Company Brand Assets
+def add_brand_asset(
+    company_id: int,
+    *,
+    asset_type: str,
+    storage_key: str,
+    label: str = "",
+    content_type: str = "",
+    sha256: str | None = None,
+    is_active: bool = True,
+) -> dict[str, Any]:
+    now = _now()
+    with session() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO company_brand_assets (
+                company_id, asset_type, label, storage_key, content_type, sha256, is_active, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (int(company_id), asset_type, label, storage_key, content_type, sha256, int(is_active), now, now),
+        )
+        row = conn.execute(
+            "SELECT * FROM company_brand_assets WHERE id = ? AND company_id = ?",
+            (cur.lastrowid, int(company_id)),
+        ).fetchone()
+    return dict(row)
+
+
+def get_active_brand_asset(company_id: int, asset_type: str = "logo") -> dict[str, Any] | None:
+    with session() as conn:
+        row = conn.execute(
+            """
+            SELECT * FROM company_brand_assets
+            WHERE company_id = ? AND asset_type = ? AND is_active = 1
+            ORDER BY id DESC LIMIT 1
+            """,
+            (int(company_id), asset_type),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def list_brand_assets(company_id: int, *, asset_type: str | None = None) -> list[dict[str, Any]]:
+    with session() as conn:
+        if asset_type:
+            rows = conn.execute(
+                "SELECT * FROM company_brand_assets WHERE company_id = ? AND asset_type = ? ORDER BY id DESC",
+                (int(company_id), asset_type),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM company_brand_assets WHERE company_id = ? ORDER BY id DESC",
+                (int(company_id),),
+            ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def delete_brand_asset(asset_id: int, company_id: int) -> bool:
+    with session() as conn:
+        cur = conn.execute(
+            "DELETE FROM company_brand_assets WHERE id = ? AND company_id = ?",
+            (int(asset_id), int(company_id)),
+        )
+    return cur.rowcount > 0
+
+
+# -- Characters, Versions & Assets
+def create_character(
+    company_id: int,
+    *,
+    name: str,
+    project_id: int | None = None,
+    role: str = "",
+    gender: str = "unspecified",
+    cultural_context: str = "neutral",
+    personality: str = "",
+    voice_config: dict[str, Any] | None = None,
+    restrictions: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    now = _now()
+    with session() as conn:
+        _assert_project_owned(conn, company_id, project_id)
+        cur = conn.execute(
+            """
+            INSERT INTO characters (
+                company_id, project_id, name, role, gender, cultural_context, personality,
+                voice_config_json, restrictions_json, status, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)
+            """,
+            (
+                int(company_id),
+                project_id,
+                name.strip(),
+                role,
+                gender,
+                cultural_context,
+                personality,
+                json.dumps(voice_config or {}),
+                json.dumps(restrictions or {}),
+                now,
+                now,
+            ),
+        )
+        row = conn.execute("SELECT * FROM characters WHERE id = ? AND company_id = ?", (cur.lastrowid, int(company_id))).fetchone()
+    return dict(row)
+
+
+def get_character(character_id: int, company_id: int) -> dict[str, Any] | None:
+    with session() as conn:
+        row = conn.execute("SELECT * FROM characters WHERE id = ? AND company_id = ?", (int(character_id), int(company_id))).fetchone()
+    return dict(row) if row else None
+
+
+def list_characters(company_id: int, *, project_id: int | None = None) -> list[dict[str, Any]]:
+    with session() as conn:
+        if project_id is not None:
+            _assert_project_owned(conn, company_id, project_id)
+            rows = conn.execute(
+                "SELECT * FROM characters WHERE company_id = ? AND (project_id = ? OR project_id IS NULL) ORDER BY id DESC",
+                (int(company_id), int(project_id)),
+            ).fetchall()
+        else:
+            rows = conn.execute("SELECT * FROM characters WHERE company_id = ? ORDER BY id DESC", (int(company_id),)).fetchall()
+    return [dict(r) for r in rows]
+
+
+def update_character(character_id: int, company_id: int, **fields: Any) -> bool:
+    allowed = {"name", "role", "gender", "cultural_context", "personality", "status", "project_id", "active_version_id"}
+    updates = {k: v for k, v in fields.items() if k in allowed}
+    if "voice_config" in fields:
+        updates["voice_config_json"] = json.dumps(fields["voice_config"] or {})
+    if "restrictions" in fields:
+        updates["restrictions_json"] = json.dumps(fields["restrictions"] or {})
+    if not updates:
+        return False
+    updates["updated_at"] = _now()
+    with session() as conn:
+        _assert_character_owned(conn, company_id, character_id)
+        if "project_id" in updates:
+            _assert_project_owned(conn, company_id, updates["project_id"])
+        if "active_version_id" in updates:
+            _assert_version_owned(conn, company_id, character_id, updates["active_version_id"])
+        cols = ", ".join(f"{k} = ?" for k in updates)
+        vals = list(updates.values()) + [int(character_id), int(company_id)]
+        cur = conn.execute(f"UPDATE characters SET {cols} WHERE id = ? AND company_id = ?", vals)
+    return cur.rowcount > 0
+
+
+def delete_character(character_id: int, company_id: int) -> bool:
+    with session() as conn:
+        cur = conn.execute("DELETE FROM characters WHERE id = ? AND company_id = ?", (int(character_id), int(company_id)))
+    return cur.rowcount > 0
+
+
+def create_character_version(
+    company_id: int,
+    character_id: int,
+    *,
+    appearance_description: str,
+    clothing: dict[str, Any] | None = None,
+    accessories: dict[str, Any] | None = None,
+    dialogue_style: str = "",
+    change_note: str = "",
+    approve: bool = False,
+) -> dict[str, Any]:
+    now = _now()
+    with session() as conn:
+        _assert_character_owned(conn, company_id, character_id)
+        max_v = conn.execute(
+            "SELECT COALESCE(MAX(version_number), 0) FROM character_versions WHERE company_id = ? AND character_id = ?",
+            (int(company_id), int(character_id)),
+        ).fetchone()[0]
+        next_v = int(max_v) + 1
+        cur = conn.execute(
+            """
+            INSERT INTO character_versions (
+                company_id, character_id, version_number, appearance_description, clothing_json,
+                accessories_json, dialogue_style, approved, approved_at, change_note, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                int(company_id),
+                int(character_id),
+                next_v,
+                appearance_description.strip(),
+                json.dumps(clothing or {}),
+                json.dumps(accessories or {}),
+                dialogue_style,
+                int(approve),
+                now if approve else None,
+                change_note,
+                now,
+            ),
+        )
+        ver_id = int(cur.lastrowid)
+        if approve:
+            conn.execute(
+                "UPDATE characters SET active_version_id = ?, updated_at = ? WHERE id = ? AND company_id = ?",
+                (ver_id, now, int(character_id), int(company_id)),
+            )
+        row = conn.execute(
+            "SELECT * FROM character_versions WHERE id = ? AND company_id = ?",
+            (ver_id, int(company_id)),
+        ).fetchone()
+    return dict(row)
+
+
+def approve_character_version(company_id: int, character_id: int, version_id: int) -> bool:
+    """Approve a version and set characters.active_version_id only if same company AND character."""
+    now = _now()
+    with session() as conn:
+        _assert_character_owned(conn, company_id, character_id)
+        _assert_version_owned(conn, company_id, character_id, version_id)
+        conn.execute(
+            "UPDATE character_versions SET approved = 1, approved_at = ? WHERE id = ? AND character_id = ? AND company_id = ?",
+            (now, int(version_id), int(character_id), int(company_id)),
+        )
+        cur = conn.execute(
+            "UPDATE characters SET active_version_id = ?, updated_at = ? WHERE id = ? AND company_id = ?",
+            (int(version_id), now, int(character_id), int(company_id)),
+        )
+    return cur.rowcount > 0
+
+
+def list_character_versions(company_id: int, character_id: int) -> list[dict[str, Any]]:
+    with session() as conn:
+        _assert_character_owned(conn, company_id, character_id)
+        rows = conn.execute(
+            "SELECT * FROM character_versions WHERE company_id = ? AND character_id = ? ORDER BY version_number DESC",
+            (int(company_id), int(character_id)),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def add_character_asset(
+    company_id: int,
+    character_id: int,
+    *,
+    view_type: str,
+    storage_key: str,
+    version_id: int | None = None,
+    content_type: str = "",
+    sha256: str | None = None,
+) -> dict[str, Any]:
+    now = _now()
+    with session() as conn:
+        _assert_character_owned(conn, company_id, character_id)
+        _assert_version_owned(conn, company_id, character_id, version_id)
+        cur = conn.execute(
+            """
+            INSERT INTO character_assets (
+                company_id, character_id, version_id, view_type, storage_key, content_type, sha256, is_active, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
+            """,
+            (int(company_id), int(character_id), version_id, view_type, storage_key, content_type, sha256, now),
+        )
+        row = conn.execute(
+            "SELECT * FROM character_assets WHERE id = ? AND company_id = ?",
+            (cur.lastrowid, int(company_id)),
+        ).fetchone()
+    return dict(row)
+
+
+def list_character_assets(company_id: int, character_id: int) -> list[dict[str, Any]]:
+    with session() as conn:
+        _assert_character_owned(conn, company_id, character_id)
+        rows = conn.execute(
+            "SELECT * FROM character_assets WHERE company_id = ? AND character_id = ? AND is_active = 1 ORDER BY id DESC",
+            (int(company_id), int(character_id)),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def delete_character_asset(asset_id: int, company_id: int) -> bool:
+    with session() as conn:
+        cur = conn.execute(
+            "DELETE FROM character_assets WHERE id = ? AND company_id = ?",
+            (int(asset_id), int(company_id)),
+        )
+    return cur.rowcount > 0
+
+
+# -- Creative Memory (Generation > Project > Brand)
+def upsert_creative_memory(
+    company_id: int,
+    *,
+    memory_type: str,
+    memory_key: str,
+    value: Any,
+    project_id: int | None = None,
+    source: str = "user",
+    source_job_id: int | None = None,
+    is_approved: bool = False,
+    is_locked: bool = False,
+) -> dict[str, Any]:
+    now = _now()
+    val_json = json.dumps(value)
+    with session() as conn:
+        _assert_project_owned(conn, company_id, project_id)
+        _assert_job_owned(conn, company_id, source_job_id)
+        if project_id is None:
+            existing = conn.execute(
+                """
+                SELECT id FROM creative_memory
+                WHERE company_id = ? AND project_id IS NULL AND memory_type = ? AND memory_key = ?
+                """,
+                (int(company_id), memory_type, memory_key),
+            ).fetchone()
+        else:
+            existing = conn.execute(
+                """
+                SELECT id FROM creative_memory
+                WHERE company_id = ? AND project_id = ? AND memory_type = ? AND memory_key = ?
+                """,
+                (int(company_id), int(project_id), memory_type, memory_key),
+            ).fetchone()
+        if existing:
+            mem_id = int(existing["id"])
+            conn.execute(
+                """
+                UPDATE creative_memory
+                SET value_json = ?, source = ?, source_job_id = ?, is_approved = ?, is_locked = ?, updated_at = ?
+                WHERE id = ? AND company_id = ?
+                """,
+                (val_json, source, source_job_id, int(is_approved), int(is_locked), now, mem_id, int(company_id)),
+            )
+        else:
+            cur = conn.execute(
+                """
+                INSERT INTO creative_memory (
+                    company_id, project_id, memory_type, memory_key, value_json,
+                    source, source_job_id, is_approved, is_locked, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    int(company_id),
+                    project_id,
+                    memory_type,
+                    memory_key,
+                    val_json,
+                    source,
+                    source_job_id,
+                    int(is_approved),
+                    int(is_locked),
+                    now,
+                    now,
+                ),
+            )
+            mem_id = int(cur.lastrowid)
+        row = conn.execute("SELECT * FROM creative_memory WHERE id = ? AND company_id = ?", (mem_id, int(company_id))).fetchone()
+    return dict(row)
+
+
+def list_creative_memory(company_id: int, *, project_id: int | None = None, memory_type: str | None = None) -> list[dict[str, Any]]:
+    with session() as conn:
+        clauses = ["company_id = ?"]
+        params: list[Any] = [int(company_id)]
+        if project_id is not None:
+            _assert_project_owned(conn, company_id, project_id)
+            clauses.append("project_id = ?")
+            params.append(int(project_id))
+        else:
+            clauses.append("project_id IS NULL")
+        if memory_type:
+            clauses.append("memory_type = ?")
+            params.append(memory_type)
+        rows = conn.execute(
+            f"SELECT * FROM creative_memory WHERE {' AND '.join(clauses)} ORDER BY id DESC",
+            params,
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def delete_creative_memory(memory_id: int, company_id: int) -> bool:
+    with session() as conn:
+        cur = conn.execute("DELETE FROM creative_memory WHERE id = ? AND company_id = ?", (int(memory_id), int(company_id)))
+    return cur.rowcount > 0
+
+
+def resolve_effective_memory(
+    company_id: int,
+    *,
+    project_id: int | None = None,
+    generation_overrides: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Merge creative memory with strict precedence: Generation > Project > Brand."""
+    merged: dict[str, Any] = {}
+    for row in list_creative_memory(company_id, project_id=None):
+        merged[row["memory_key"]] = json.loads(row["value_json"])
+    if project_id is not None:
+        for row in list_creative_memory(company_id, project_id=project_id):
+            merged[row["memory_key"]] = json.loads(row["value_json"])
+    for key, val in (generation_overrides or {}).items():
+        merged[key] = val
+    return merged

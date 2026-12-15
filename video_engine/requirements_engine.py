@@ -130,6 +130,8 @@ def _detect_prompt_style(text: str) -> tuple[str | None, str | None]:
     """Infer explicit (video_mode, animation_style) only when strongly stated."""
     m = _STYLE_LABEL_RE.search(text or "")
     sample = (m.group(1) if m else text or "").lower()
+    if re.search(r"\b(glass_promo|glassmorphism|glass\s+morphism|translucent\s+glass|frosted\s+glass)\b", sample):
+        return "glass_promo", ""
     if re.search(r"\b(ultra[- ]?realistic|photorealistic|realistic (?:ai )?(?:cinematic )?video|live[- ]action)\b", sample):
         return "realistic", ""
     if re.search(r"\b3d\s+motion\s+graphics?\b", sample):
