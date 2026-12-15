@@ -101,8 +101,11 @@ def _resolve_glb(kind: str, asset_id: str) -> str | None:
 
 
 def detect_culture(text: str) -> str:
-    low = (text or "").lower()
+    raw = text or ""
+    low = raw.lower()
     if re.search(r"\b(saudi|riyadh|kafd|jeddah|dammam|ksa|zatca|socpa|vision 2030|thobe|shemagh|ghutra|abaya)\b", low):
+        return "saudi"
+    if any(w in raw for w in ("الرياض", "السعودية", "جدة", "الدمام", "المملكة")):
         return "saudi"
     if re.search(r"\b(uae|dubai|abu dhabi|emirati)\b", low):
         return "uae"
