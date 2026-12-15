@@ -340,18 +340,16 @@ def _paste_logo_badge(canvas: Image.Image, logo_path: Path | None, cx: int, cy: 
     if not logo_path or not logo_path.is_file():
         return
     try:
-        logo = Image.open(logo_path).convert("RGBA")
+        from video_engine.logo_system import resolve_company_transparent_logo
+
+        resolved = resolve_company_transparent_logo(None, str(logo_path)) or str(logo_path)
+        logo = Image.open(resolved).convert("RGBA")
     except OSError:
         return
     ratio = min(max_w / max(1, logo.width), max_h / max(1, logo.height))
     lw, lh = max(1, int(logo.width * ratio)), max(1, int(logo.height * ratio))
     logo = logo.resize((lw, lh), Image.Resampling.LANCZOS)
-
-    pad_x, pad_y = 26, 16
-    bx0, by0 = cx - lw // 2 - pad_x, cy - lh // 2 - pad_y
-    bx1, by1 = cx + lw // 2 + pad_x, cy + lh // 2 + pad_y
-    d = ImageDraw.Draw(canvas)
-    d.rounded_rectangle([bx0, by0, bx1, by1], radius=18, fill=(255, 255, 255, 244))
+    # Composite transparent PNG directly with NO white rectangular background
     canvas.alpha_composite(logo, (cx - lw // 2, cy - lh // 2))
 
 

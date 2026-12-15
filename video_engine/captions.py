@@ -197,10 +197,29 @@ def generate_platform_captions(
     language: str = "en",
     platforms: list[str] | None = None,
     chat: Callable[[str, str], str] | None = None,
+    explicit_caption: str = "",
+    main_description: str = "",
+    image_description: str = "",
+    video_description: str = "",
 ) -> list[PlatformPost]:
-    """One LLM call (Gemini free tier, Cloudflare backup) -> a post per platform, then hard limits enforced.
-    If every free writer is unavailable, plain posts are built from the script (:func:`offline_posts`)."""
+    """Return exact user-supplied caption verbatim when present; otherwise run one free LLM call."""
     platforms = [p for p in (platforms or list(PLATFORMS)) if p in PLATFORMS]
+
+    from video_engine.caption_extractor import extract_explicit_caption
+
+    extracted = extract_explicit_caption(
+        explicit_caption=explicit_caption,
+        main_description=main_description,
+        image_description=image_description,
+        video_description=video_description or topic,
+    )
+    if extracted.is_explicit:
+        # Byte-for-byte preservation: never call the LLM, never rewrite, never append tags.
+        return [
+            PlatformPost(p, PLATFORMS[p]["label"], extracted.text, (), "")
+            for p in platforms
+        ]
+
     if chat is None:
         from video_engine.ai_clients import free_chat
 

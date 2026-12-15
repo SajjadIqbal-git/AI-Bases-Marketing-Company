@@ -1361,10 +1361,17 @@ def _do_studio_generate(
     image_format: str,
     visual_style: str,
 ) -> tuple[bool, int, str, dict | None]:
+    from video_engine.caption_extractor import extract_explicit_caption
+    from video_engine.logo_system import composite_logo_on_image_bytes, resolve_company_transparent_logo
+
+    extracted = extract_explicit_caption(main_description=brief)
+    visual_brief = extracted.stripped_description if extracted.is_explicit else brief
+    caption_source = extracted.source
+
     if content_language == "ar":
-        brief = f"{brief.strip()} (Write caption and hashtags in Arabic)".strip()
+        visual_brief = f"{visual_brief.strip()} (Write caption and hashtags in Arabic)".strip()
     elif content_language == "both":
-        brief = f"{brief.strip()} (Include bilingual English and Arabic caption)".strip()
+        visual_brief = f"{visual_brief.strip()} (Include bilingual English and Arabic caption)".strip()
     provider = generate.normalize_provider(provider)
     selected_model = {"openai": model_openai, "gemini": model_gemini}[provider]
     model = generate.resolve_model(provider, selected_model)
@@ -1372,14 +1379,15 @@ def _do_studio_generate(
     avoid = previous["angle"] if previous else ""
     previous_style = previous.get("visual_style") if previous else None
     try:
-        plan = generate.strategize(company, provider, model, avoid, brief)
+        plan = generate.strategize(company, provider, model, avoid, visual_brief)
         chosen = plan["captions"][plan["recommended"]]
         edited = generate.edit_caption(company, provider, model, chosen, plan["art_direction"])
+        final_caption = extracted.text if extracted.is_explicit else edited["caption"]
         img_plan = generate.build_image_plan(
             company,
             edited["image_brief"],
-            caption=edited["caption"],
-            brief=brief,
+            caption=final_caption,
+            brief=visual_brief,
             image_format=image_format,
             visual_style=visual_style,
             previous_style=previous_style,
@@ -1389,8 +1397,8 @@ def _do_studio_generate(
             angle=plan["angle"],
             provider=provider,
             model=model,
-            captions=plan["captions"],
-            caption=edited["caption"],
+            captions=[final_caption] if extracted.is_explicit else plan["captions"],
+            caption=final_caption,
             alt_text=edited["alt_text"],
             image_prompt=img_plan.prompt,
             image_format=img_plan.linkedin_format.key,
@@ -1404,13 +1412,18 @@ def _do_studio_generate(
             brand=brand,
             plan=img_plan,
         )
+        trans_logo = resolve_company_transparent_logo(company["id"])
+        if trans_logo:
+            png_bytes = composite_logo_on_image_bytes(png_bytes, trans_logo, corner="top_right")
         _store_draft_image(
             draft["id"],
             company["id"],
             png_bytes,
-            json.dumps(report.to_dict()),
+            json.dumps({**report.to_dict(), "caption_source": caption_source, "transparent_logo_applied": bool(trans_logo)}),
         )
         fresh = db.get_draft(draft["id"], company["id"])
+        if fresh is not None:
+            fresh = {**fresh, "caption_source": caption_source}
         return True, 200, "A new post is ready. Review the caption and image, then approve it.", fresh
     except generate.GenerationError as exc:
         return False, 400, str(exc), None
@@ -1869,7 +1882,43 @@ def api_profile_save(request: Request, payload: ProfilePayload):
 _RETURN_TARGETS = {"/accounts", "/create?platform=linkedin"}
 
 
+_LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost"}
+
+
+def _canonical_public_url() -> str:
+    return (os.getenv("PUBLIC_BASE_URL") or os.getenv("PRODUCTION_URL") or "").strip().rstrip("/")
+
+
+def _is_trusted_proxy_client(request: Request) -> bool:
+    """Trust forwarded headers only from the local IIS ARR reverse proxy."""
+    client = getattr(request, "client", None)
+    host = (getattr(client, "host", "") or "").strip().lower()
+    return host in _LOOPBACK_HOSTS
+
+
+def _host_only(netloc: str) -> str:
+    s = (netloc or "").strip().lower()
+    if s.startswith("["):
+        return s.split("]", 1)[0].lstrip("[")
+    return s.split(":", 1)[0]
+
+
 def _request_base(request: Request) -> str:
+    from urllib.parse import urlsplit
+
+    if _is_trusted_proxy_client(request):
+        xfh = (request.headers.get("x-forwarded-host") or "").split(",", 1)[0].strip()
+        if xfh:
+            xfp = (request.headers.get("x-forwarded-proto") or "").split(",", 1)[0].strip().lower()
+            proto = xfp if xfp in ("http", "https") else (request.url.scheme or "https")
+            return f"{proto}://{xfh}".rstrip("/")
+        raw_host = (request.headers.get("host") or request.url.netloc or "").strip()
+        if _host_only(raw_host) in _LOOPBACK_HOSTS:
+            canonical = _canonical_public_url()
+            if canonical:
+                parsed = urlsplit(canonical)
+                if parsed.scheme in ("http", "https") and parsed.netloc:
+                    return f"{parsed.scheme}://{parsed.netloc}"
     return str(request.base_url).rstrip("/")
 
 
@@ -1884,9 +1933,10 @@ def _safe_return(value: str | None, app: str) -> str:
 def _callback_host_url(request: Request, redirect: str, extra_query: str = "") -> str | None:
     """The platform returns the browser to the redirect URL's host, and the session cookie is per host.
 
-    If the app was opened on a different host (e.g. 127.0.0.1:8000 while the redirect URL says
-    localhost:8000), the callback arrives without the session and every attempt looks "expired". Returns
-    the same path on the redirect URL's host so the whole flow runs there, or None when the hosts match.
+    Trusts ``X-Forwarded-Host`` only from the local IIS reverse proxy. When IIS ARR rewrites ``Host`` to a
+    loopback backend address (e.g. ``127.0.0.1:8090``) without setting ``X-Forwarded-Host``, honors the
+    configured canonical ``PUBLIC_BASE_URL`` / ``PRODUCTION_URL`` so valid requests do not hit a false-positive
+    ``hostfix=1`` loop while genuine foreign origins remain rejected.
     """
     from urllib.parse import urlsplit
 
@@ -1896,9 +1946,22 @@ def _callback_host_url(request: Request, redirect: str, extra_query: str = "") -
         return None
     if not target.scheme or not target.netloc:
         return None
-    current = (request.headers.get("x-forwarded-host") or request.headers.get("host") or request.url.netloc or "")
-    if current.strip().lower() == target.netloc.lower():
+    target_netloc = target.netloc.lower()
+    raw_host = (request.headers.get("host") or request.url.netloc or "").strip()
+    if _is_trusted_proxy_client(request):
+        xfh = (request.headers.get("x-forwarded-host") or "").split(",", 1)[0].strip()
+        current = xfh or raw_host
+    else:
+        current = raw_host
+    if current.lower() == target_netloc:
         return None
+    # Loopback backend behind IIS ARR with matching canonical PUBLIC_BASE_URL / PRODUCTION_URL
+    if _is_trusted_proxy_client(request) and _host_only(current) in _LOOPBACK_HOSTS:
+        canonical = _canonical_public_url()
+        if canonical:
+            can = urlsplit(canonical)
+            if can.scheme.lower() == target.scheme.lower() and can.netloc.lower() == target_netloc:
+                return None
     return f"{target.scheme}://{target.netloc}{request.url.path}?hostfix=1{extra_query}"
 
 

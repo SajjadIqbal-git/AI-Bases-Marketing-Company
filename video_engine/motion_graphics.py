@@ -254,16 +254,16 @@ def draw_brand_endcard(
 
     cy = int(box[1] + (box[3] - box[1]) * 0.29)
     if palette.logo_path and Path(palette.logo_path).is_file():
-        logo = Image.open(palette.logo_path).convert("RGBA")
+        from video_engine.logo_system import resolve_company_transparent_logo
+
+        lp = resolve_company_transparent_logo(None, palette.logo_path) or palette.logo_path
+        logo = Image.open(lp).convert("RGBA")
         max_lw = box_w * 0.56
         max_lh = (box[3] - box[1]) * 0.24
         ratio = min(max_lw / max(1, logo.width), max_lh / max(1, logo.height))
         lw, lh = max(1, int(logo.width * ratio)), max(1, int(logo.height * ratio))
         logo = logo.resize((lw, lh), Image.Resampling.LANCZOS)
-        d.rounded_rectangle(
-            [w // 2 - lw // 2 - 20, cy - lh // 2 - 12, w // 2 + lw // 2 + 20, cy + lh // 2 + 12],
-            radius=16, fill=(255, 255, 255, 245),
-        )
+        # Render genuine transparent PNG directly with NO white rectangular box
         canvas.alpha_composite(logo, (w // 2 - lw // 2, cy - lh // 2))
 
     name_sz = max(24, int(min(w, h) * (0.056 if portrait else 0.060)))
