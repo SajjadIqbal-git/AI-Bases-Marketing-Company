@@ -1,0 +1,36 @@
+{
+  "schema_version": "1.0",
+  "target_runtime": "Windows Server 2022 CPU (Three.js + SwiftShader WebGL)",
+  "optimization_budget": {
+    "max_triangles_per_character": 30000,
+    "max_triangles_per_environment": 60000,
+    "max_texture_resolution": 1024,
+    "format": "glTF Binary (.glb)",
+    "required_clips_optional": ["idle", "walk", "talk", "point", "present", "wave"]
+  },
+  "licensing_policy": "CC0 or royalty-free commercial license with redistribution permitted. No paid-redistribution or non-commercial assets.",
+  "characters": [
+    { "id": "saudi_male_thobe_shemagh", "file": "characters/saudi_male_thobe_shemagh.glb", "culture": "saudi", "gender": "male", "role": "executive/advisor", "license": "pending_drop_in", "source": "procedural_fallback_active" },
+    { "id": "saudi_male_thobe_ghutra",  "file": "characters/saudi_male_thobe_ghutra.glb",  "culture": "saudi", "gender": "male", "role": "advisor/client",    "license": "pending_drop_in", "source": "procedural_fallback_active" },
+    { "id": "saudi_male_bisht",         "file": "characters/saudi_male_bisht.glb",         "culture": "saudi", "gender": "male", "role": "senior_leader",     "license": "pending_drop_in", "source": "procedural_fallback_active" },
+    { "id": "saudi_female_abaya_navy",  "file": "characters/saudi_female_abaya_navy.glb",  "culture": "saudi", "gender": "female", "role": "consultant/advisor", "license": "pending_drop_in", "source": "procedural_fallback_active" },
+    { "id": "saudi_female_abaya_slate", "file": "characters/saudi_female_abaya_slate.glb", "culture": "saudi", "gender": "female", "role": "executive/client",   "license": "pending_drop_in", "source": "procedural_fallback_active" },
+    { "id": "mechanic_coverall",        "file": "characters/mechanic_coverall.glb",        "culture": "neutral", "gender": "male", "role": "technician/mechanic", "license": "pending_drop_in", "source": "procedural_fallback_active" },
+    { "id": "intl_male_suit",           "file": "characters/intl_male_suit.glb",           "culture": "international", "gender": "male", "role": "executive/consultant", "license": "pending_drop_in", "source": "procedural_fallback_active" },
+    { "id": "intl_female_blazer",       "file": "characters/intl_female_blazer.glb",       "culture": "international", "gender": "female", "role": "executive/consultant", "license": "pending_drop_in", "source": "procedural_fallback_active" },
+    { "id": "xbot_rigged",              "file": "characters/xbot_rigged.glb",              "culture": "neutral",       "gender": "unspecified", "role": "rigged_skeletal_reference", "license": "MIT", "license_file": "THREEJS_LICENSE.txt", "source": "https://github.com/mrdoob/three.js (examples/models/gltf/Xbot.glb)", "bytes": 2930032 }
+  ],
+  "environments": [
+    { "id": "automotive_workshop",    "file": "environments/automotive_workshop.glb",    "license": "pending_drop_in", "source": "procedural_fallback_active" },
+    { "id": "hospital",               "file": "environments/hospital.glb",               "license": "pending_drop_in", "source": "procedural_fallback_active" },
+    { "id": "airport",                "file": "environments/airport.glb",                "license": "pending_drop_in", "source": "procedural_fallback_active" },
+    { "id": "office",                 "file": "environments/office.glb",                 "license": "pending_drop_in", "source": "procedural_fallback_active" },
+    { "id": "boardroom",              "file": "environments/boardroom.glb",              "license": "pending_drop_in", "source": "procedural_fallback_active" },
+    { "id": "financial_institution",  "file": "environments/financial_institution.glb",  "license": "pending_drop_in", "source": "procedural_fallback_active" },
+    { "id": "hotel",                  "file": "environments/hotel.glb",                  "license": "pending_drop_in", "source": "procedural_fallback_active" },
+    { "id": "restaurant",             "file": "environments/restaurant.glb",             "license": "pending_drop_in", "source": "procedural_fallback_active" },
+    { "id": "retail_store",           "file": "environments/retail_store.glb",           "license": "pending_drop_in", "source": "procedural_fallback_active" },
+    { "id": "construction_site",      "file": "environments/construction_site.glb",      "license": "pending_drop_in", "source": "procedural_fallback_active" },
+    { "id": "international_hq",       "file": "environments/international_hq.glb",       "license": "pending_drop_in", "source": "procedural_fallback_active" }
+  ]
+}

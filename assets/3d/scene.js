@@ -17,7 +17,12 @@ const lerp = (a, b, k) => a + (b - a) * k;
 function rng(seed) { let s = seed >>> 0; return () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296); }
 
 function toon(color, extra = {}) {
-  return new THREE.MeshToonMaterial({ color, gradientMap: toonMap, ...extra });
+  // Upgraded PBR material (matte fabrics by default; callers can override roughness/metalness).
+  const { gradientMap, ...rest } = extra;
+  return new THREE.MeshStandardMaterial({ color, roughness: 0.72, metalness: 0.04, ...rest });
+}
+function pbr(color, roughness = 0.45, metalness = 0.15, extra = {}) {
+  return new THREE.MeshStandardMaterial({ color, roughness, metalness, ...extra });
 }
 function box(w, h, d, mat, x = 0, y = 0, z = 0) {
   const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
@@ -106,12 +111,20 @@ function boardTexture(brand) {
 
 // ------------------------------------------------------------------------------------------ character
 const CHARACTER_PRESETS = {
-  male_thobe_shemagh: { kind: "male", outfit: "thobe", robe: "#f5f5f2", skin: "#c99a74", head: "shemagh" },
-  male_thobe_ghutra:  { kind: "male", outfit: "thobe", robe: "#ede9df", skin: "#b88660", head: "ghutra" },
-  male_suit:          { kind: "male", outfit: "suit",  robe: "#1b2e4b", skin: "#c5946d", head: "none" },
-  male_bisht:         { kind: "male", outfit: "bisht", robe: "#263244", skin: "#b37f59", head: "ghutra" },
-  female_abaya_navy:  { kind: "female", outfit: "abaya", robe: "#172540", hijab: "#1d2f52", skin: "#c89b78" },
-  female_abaya_slate: { kind: "female", outfit: "abaya", robe: "#1d1d24", hijab: "#2a2f3d", skin: "#bc8b67" },
+  male_thobe_shemagh:       { kind: "male",   outfit: "thobe",    robe: "#f5f5f2", skin: "#c99a74", head: "shemagh" },
+  saudi_male_thobe_shemagh: { kind: "male",   outfit: "thobe",    robe: "#f5f5f2", skin: "#c99a74", head: "shemagh" },
+  male_thobe_ghutra:        { kind: "male",   outfit: "thobe",    robe: "#ede9df", skin: "#b88660", head: "ghutra" },
+  saudi_male_thobe_ghutra:  { kind: "male",   outfit: "thobe",    robe: "#ede9df", skin: "#b88660", head: "ghutra" },
+  male_suit:                { kind: "male",   outfit: "suit",     robe: "#1b2e4b", skin: "#c5946d", head: "none" },
+  intl_male_suit:           { kind: "male",   outfit: "suit",     robe: "#24303e", skin: "#e0b899", head: "none" },
+  male_bisht:               { kind: "male",   outfit: "bisht",    robe: "#263244", skin: "#b37f59", head: "ghutra" },
+  saudi_male_bisht:         { kind: "male",   outfit: "bisht",    robe: "#263244", skin: "#b37f59", head: "ghutra" },
+  mechanic_coverall:        { kind: "male",   outfit: "coverall", robe: "#1e4b7a", skin: "#b9865f", head: "cap" },
+  female_abaya_navy:        { kind: "female", outfit: "abaya",    robe: "#172540", hijab: "#1d2f52", skin: "#c89b78" },
+  saudi_female_abaya_navy:  { kind: "female", outfit: "abaya",    robe: "#172540", hijab: "#1d2f52", skin: "#c89b78" },
+  female_abaya_slate:       { kind: "female", outfit: "abaya",    robe: "#1d1d24", hijab: "#2a2f3d", skin: "#bc8b67" },
+  saudi_female_abaya_slate: { kind: "female", outfit: "abaya",    robe: "#1d1d24", hijab: "#2a2f3d", skin: "#bc8b67" },
+  intl_female_blazer:       { kind: "female", outfit: "blazer",   robe: "#2c3d55", skin: "#e2bda0" },
 };
 
 function makeCharacter(kind, brand, opts = {}) {
@@ -122,16 +135,21 @@ function makeCharacter(kind, brand, opts = {}) {
   const robe = toon(robeCol), skinM = toon(skin), dark = toon("#22252b"), accentM = toon(brand.accent);
   const root = new THREE.Group(), body = new THREE.Group(), head = new THREE.Group();
   root.add(body);
-  if (outfit === "suit") {
-    // Formal corporate business suit with trousers, white shirt collar, and brand-accent tie.
-    const trousers = toon("#162338"), shirt = toon("#f6f7fa");
+  if (outfit === "suit" || outfit === "blazer" || outfit === "coverall") {
+    // Formal corporate business suit / blazer / technician coverall with trousers.
+    const legCol = outfit === "coverall" ? robeCol : (outfit === "blazer" ? "#1e2736" : "#162338");
+    const trousers = toon(legCol), shirt = toon(outfit === "coverall" ? "#e58c2a" : "#f6f7fa");
     for (const sx of [-0.11, 0.11]) {
       const leg = cyl(0.088, 0.072, 0.88, trousers, 16); leg.position.set(sx, 0.48, 0); body.add(leg);
     }
     const jacket = cyl(0.22, 0.21, 0.72, robe, 20); jacket.position.y = 1.24; jacket.scale.z = 0.72; body.add(jacket);
     const shoulders = sph(0.245, robe, 20, 12); shoulders.position.y = 1.58; shoulders.scale.set(1.16, 0.44, 0.74); body.add(shoulders);
     const shirtV = box(0.11, 0.3, 0.03, shirt, 0, 1.48, 0.155); body.add(shirtV);
-    const tie = box(0.036, 0.26, 0.035, accentM, 0, 1.45, 0.165); body.add(tie);
+    if (outfit === "suit") {
+      const tie = box(0.036, 0.26, 0.035, accentM, 0, 1.45, 0.165); body.add(tie);
+    } else if (outfit === "coverall") {
+      const belt = box(0.46, 0.06, 0.32, toon("#1b1f26"), 0, 0.92, 0); body.add(belt);
+    }
   } else {
     // Robe (thobe / bisht / abaya) from shoulders to the ankles.
     const gown = cyl(0.2, 0.34, 1.28, robe, 20); gown.position.y = 0.74; body.add(gown);
@@ -153,10 +171,12 @@ function makeCharacter(kind, brand, opts = {}) {
   const skull = sph(0.14, skinM, 20, 16); skull.scale.set(0.95, 1.12, 1.0); head.add(skull);
   if (male) {
     const face = sph(0.13, skinM, 18, 14); face.scale.set(0.92, 1.08, 0.75); face.position.set(0, -0.02, 0.05); head.add(face);
-    if (opts.head === "none") {
-      // Neat dark hair cap (still faceless, no lip-sync).
-      const hair = sph(0.15, toon("#23201e"), 20, 12, 0, TAU, 0, Math.PI * 0.56);
+    if (opts.head === "none" || opts.head === "cap") {
+      const hair = sph(0.15, toon(opts.head === "cap" ? "#e58c2a" : "#23201e"), 20, 12, 0, TAU, 0, Math.PI * 0.56);
       hair.position.set(0, 0.02, -0.015); hair.scale.set(0.98, 1.05, 1.04); head.add(hair);
+      if (opts.head === "cap") {
+        const brim = box(0.18, 0.025, 0.13, toon("#c97319"), 0, 0.04, 0.14); head.add(brim);
+      }
     } else {
       const cloth = opts.head === "ghutra"
         ? toon("#f7f7f5", { side: THREE.DoubleSide })
@@ -168,6 +188,10 @@ function makeCharacter(kind, brand, opts = {}) {
       const agal = new THREE.Mesh(new THREE.TorusGeometry(0.152, 0.017, 8, 28), dark);
       agal.rotation.x = Math.PI / 2; agal.position.y = 0.075; head.add(agal);
     }
+  } else if (outfit === "blazer") {
+    const hair = sph(0.156, toon("#3a2a20"), 20, 12, 0, TAU, 0, Math.PI * 0.68);
+    hair.position.set(0, 0.01, -0.02); hair.scale.set(0.99, 1.08, 1.05); head.add(hair);
+    const face = sph(0.122, skinM, 18, 14); face.scale.set(0.9, 1.08, 0.72); face.position.set(0, -0.01, 0.07); head.add(face);
   } else {
     const hij = toon(opts.hijab || "#2a2f3d", { side: THREE.DoubleSide });
     const face = sph(0.122, skinM, 18, 14); face.scale.set(0.9, 1.08, 0.72); face.position.set(0, -0.01, 0.07); head.add(face);
@@ -356,7 +380,7 @@ function buildOffice(brand) {
   const lid = box(0.55, 0.36, 0.02, toon("#b8bec7"), -0.45, 0.98, -0.09); lid.rotation.x = -0.2; desk.add(lid);
   desk.add(box(0.12, 0.1, 0.12, toon(brand.accent), 0.7, 0.84, 0.15));
   shadowAll(desk, true, true); g.add(desk);
-  // Bookshelf + plants + a co-worker at the window.
+  // Bookshelf + plants (no unrequested duplicate background coworker).
   const shelf = new THREE.Group(); shelf.position.set(3.1, 0, -3.6);
   shelf.add(box(1.6, 2.2, 0.4, toon("#e2dccf"), 0, 1.1, 0));
   const r = rng(9); const cols = [brand.accent, brand.navy, "#d9a441", "#c4553f", "#6c8aa8"];
@@ -366,15 +390,11 @@ function buildOffice(brand) {
   shadowAll(shelf, true, true); g.add(shelf);
   const p1 = plant(1.9, -2.2, 1.25); g.add(p1.g);
   const p2 = plant(-3.4, -3.3, 1.5); g.add(p2.g);
-  const mate = makeCharacter(cfg.character.kind === "male" ? "female" : "male", brand, {});
-  mate.root.position.set(2.0, 0, -3.3); mate.root.rotation.y = -0.6; mate.root.scale.setScalar(0.97); g.add(mate.root);
-  const matePerf = { facing: "center", gestures: [] };
   return {
     group: g,
     update(t) {
       sky.offset.x = 0.2 + t * 0.004;
       p1.leaves.rotation.z = 0.04 * Math.sin(t * 1.3); p2.leaves.rotation.z = 0.04 * Math.sin(t * 1.1 + 1);
-      poseCharacter(mate, matePerf, t + 3.1, 0.6);
     },
   };
 }
@@ -518,7 +538,130 @@ function buildAirport(brand) {
   };
 }
 
-const BUILDERS = { office: buildOffice, street: buildStreet, shop: buildShop, airport: buildAirport };
+function buildAutomotiveWorkshop(brand) {
+  const g = new THREE.Group();
+  // Tiled epoxy garage floor with crisp yellow safety bay markings
+  const epoxyTex = canvasTex(512, 512, (ctx, w, h) => {
+    ctx.fillStyle = "#5b6775"; ctx.fillRect(0, 0, w, h);
+    ctx.strokeStyle = "rgba(255,255,255,0.14)"; ctx.lineWidth = 3;
+    for (let i = 0; i <= w; i += 64) { ctx.beginPath(); ctx.moveTo(i, 0); ctx.lineTo(i, h); ctx.stroke(); ctx.beginPath(); ctx.moveTo(0, i); ctx.lineTo(w, i); ctx.stroke(); }
+  }, true);
+  epoxyTex.repeat.set(4, 4);
+  const floor = box(16, 0.1, 14, pbr("#667382", 0.72, 0.04, { map: epoxyTex }), 0, -0.05, 0); floor.receiveShadow = true; g.add(floor);
+  for (const sx of [-2.45, 2.45]) g.add(box(0.14, 0.02, 8.2, pbr("#f0b429", 0.4, 0.05), sx, 0.01, -0.2));
+  // Back wall + dark baseboard + service bay door + signage
+  g.add(box(16, 6.2, 0.25, pbr("#c7d0da", 0.85, 0.02), 0, 3.1, -4.5));
+  g.add(box(16, 0.28, 0.28, pbr("#242b33", 0.5, 0.2), 0, 0.14, -4.48));
+  g.add(box(4.8, 3.8, 0.12, pbr("#525e6c", 0.45, 0.35), 0, 1.9, -4.32));
+  for (let y = 0.48; y < 3.6; y += 0.52) g.add(box(4.7, 0.06, 0.16, pbr("#2e3742", 0.4, 0.4), 0, y, -4.29));
+  const signTex = canvasTex(512, 128, (ctx, w, h) => {
+    ctx.fillStyle = "#16293d"; ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = "#f0b429"; ctx.fillRect(0, 0, 16, h);
+    ctx.fillStyle = "#ffffff"; ctx.font = "bold 52px Segoe UI, Arial"; ctx.fillText("SERVICE BAY 01", 38, 82);
+  });
+  g.add(box(2.8, 0.65, 0.08, new THREE.MeshBasicMaterial({ map: signTex }), 0, 4.35, -4.28));
+  // Two-post hydraulic lift with top crossbar & lifting arms
+  const postMat = pbr("#df6516", 0.35, 0.45), steelMat = pbr("#232931", 0.35, 0.65);
+  for (const sx of [-1.9, 1.9]) { g.add(box(0.24, 3.6, 0.24, postMat, sx, 1.8, -1.7)); g.add(box(0.58, 0.1, 0.58, steelMat, sx, 0.05, -1.7)); }
+  g.add(box(4.04, 0.18, 0.22, steelMat, 0, 3.65, -1.7));
+  // Detailed metallic SUV on service bay
+  const car = new THREE.Group(); car.position.set(0, 0.42, -1.7);
+  const paint = pbr("#246096", 0.28, 0.35), glass = pbr("#6c9dc4", 0.18, 0.22), tire = pbr("#1e2228", 0.85, 0.05), chrome = pbr("#d9e0e7", 0.22, 0.65);
+  car.add(box(2.95, 0.66, 1.62, paint, 0, 0.48, 0));
+  car.add(box(1.62, 0.56, 1.44, paint, -0.1, 1.02, 0));
+  car.add(box(1.48, 0.42, 1.47, glass, -0.1, 1.03, 0));
+  // Front grille + glowing LED headlights
+  car.add(box(0.08, 0.26, 0.9, steelMat, 1.48, 0.44, 0));
+  for (const hz of [-0.56, 0.56]) car.add(box(0.08, 0.14, 0.26, new THREE.MeshBasicMaterial({ color: "#eaf6ff" }), 1.48, 0.54, hz));
+  for (const wx of [-0.96, 0.96]) for (const wz of [-0.82, 0.82]) {
+    const wh = cyl(0.34, 0.34, 0.22, tire, 20); wh.rotation.x = Math.PI / 2; wh.position.set(wx, 0.24, wz); car.add(wh);
+    const rim = cyl(0.18, 0.18, 0.24, chrome, 16); rim.rotation.x = Math.PI / 2; rim.position.set(wx, 0.24, wz); car.add(rim);
+  }
+  g.add(car);
+  // Red diagnostic rolling tool cabinet + stacked spare tires
+  const cab = box(1.35, 1.2, 0.68, pbr("#bc2b26", 0.32, 0.42), -3.55, 0.6, -3.5); g.add(cab);
+  for (let i = 0; i < 4; i++) g.add(box(1.16, 0.15, 0.05, pbr("#8e1f1b", 0.35, 0.4), -3.55, 0.28 + i * 0.25, -3.14));
+  for (let i = 0; i < 3; i++) {
+    const st = cyl(0.34, 0.34, 0.22, tire, 20); st.position.set(3.45, 0.11 + i * 0.22, -3.45); g.add(st);
+  }
+  // Dual overhead linear LED light fixtures
+  for (const lx of [-2.2, 2.2]) g.add(box(3.4, 0.08, 0.24, new THREE.MeshBasicMaterial({ color: "#f6fbff" }), lx, 4.7, -1.2));
+  shadowAll(g, true, true);
+  return { group: g, update(t) { car.position.y = 0.40 + 0.03 * Math.sin(t * 0.7); } };
+}
+
+function buildInternationalHQ(brand) {
+  const g = new THREE.Group();
+  // Polished light terrazzo/stone floor
+  const floor = box(16, 0.1, 14, pbr("#cfd6de", 0.28, 0.12), 0, -0.05, 0); floor.receiveShadow = true; g.add(floor);
+  // Neutral twilight global glass skyline (NO Saudi landmarks)
+  const sky = canvasTex(1024, 512, (ctx, w, h) => {
+    const grd = ctx.createLinearGradient(0, 0, 0, h);
+    grd.addColorStop(0, "#243b55"); grd.addColorStop(0.55, "#4f7296"); grd.addColorStop(1, "#c8d9e8");
+    ctx.fillStyle = grd; ctx.fillRect(0, 0, w, h);
+    const r = rng(42);
+    for (let x = 0; x < w; x += 62) {
+      const bw = 42 + r() * 32, bh = 150 + r() * 240;
+      ctx.fillStyle = `rgba(22,36,54,${0.55 + r() * 0.28})`;
+      ctx.fillRect(x, h - bh, bw, bh);
+      // Warm distant office window lights
+      ctx.fillStyle = "rgba(255,232,185,0.42)";
+      for (let wy = h - bh + 18; wy < h - 20; wy += 22) {
+        if (r() < 0.45) ctx.fillRect(x + 8, wy, bw - 16, 6);
+      }
+    }
+  });
+  g.add(box(14.5, 4.9, 0.1, new THREE.MeshBasicMaterial({ map: sky }), 0, 2.65, -4.4));
+  for (const sx of [-4.6, -1.55, 1.55, 4.6]) g.add(box(0.14, 5.1, 0.22, pbr("#202936", 0.35, 0.5), sx, 2.55, -4.28));
+  // Architectural wood acoustic slat accent wall on left
+  g.add(box(0.2, 5.0, 6.0, pbr("#2d221c", 0.8, 0.05), -5.6, 2.5, -1.5));
+  for (let wz = -4.2; wz < 1.2; wz += 0.32) g.add(box(0.26, 4.8, 0.12, pbr("#7b553b", 0.65, 0.05), -5.52, 2.4, wz));
+  // Glossy walnut boardroom table + tablets & coffee cups
+  g.add(box(4.2, 0.14, 1.55, pbr("#4b3224", 0.26, 0.12), 0, 0.78, -1.45));
+  for (const sx of [-1.55, 1.55]) g.add(box(0.18, 0.76, 1.15, pbr("#1e2530", 0.4, 0.55), sx, 0.38, -1.45));
+  for (const tx of [-0.95, 0.85]) g.add(box(0.55, 0.03, 0.38, pbr("#1b2634", 0.15, 0.7), tx, 0.865, -1.3));
+  for (const px of [-0.2, 0.2]) g.add(box(0.42, 0.015, 0.55, pbr("#f3f6fa", 0.9, 0.0), px, 0.858, -1.5));
+  // Pendant linear light above table
+  g.add(box(3.2, 0.07, 0.18, new THREE.MeshBasicMaterial({ color: "#fff7ea" }), 0, 3.65, -1.45));
+  for (const lx of [-1.1, 1.1]) {
+    const rod = cyl(0.012, 0.012, 1.6, pbr("#20262e", 0.4, 0.6), 8);
+    rod.position.set(lx, 4.45, -1.45);
+    g.add(rod);
+  }
+  // Large frameless wall KPI monitor
+  g.add(box(2.8, 1.58, 0.08, pbr("#141920", 0.25, 0.6), 3.9, 2.2, -3.55));
+  g.add(box(2.6, 1.38, 0.09, new THREE.MeshBasicMaterial({ map: chartTexture(brand) }), 3.9, 2.2, -3.52));
+  shadowAll(g, true, true);
+  return { group: g, update() {} };
+}
+
+function buildHospital(brand) {
+  const g = new THREE.Group();
+  const floor = box(16, 0.1, 14, toon("#eef4f6"), 0, -0.05, 0); floor.receiveShadow = true; g.add(floor);
+  g.add(box(16, 5.5, 0.2, toon("#d8e8ec"), 0, 2.75, -4.4));
+  // Clean clinical reception counter
+  g.add(box(4.8, 1.05, 0.9, toon("#f8fbfc"), 0, 0.52, -2.6));
+  g.add(box(4.85, 0.12, 0.95, toon("#20a3a8"), 0, 1.08, -2.6));
+  // Medical cross sign
+  g.add(box(0.85, 0.26, 0.08, toon("#199499"), 0, 3.3, -4.25));
+  g.add(box(0.26, 0.85, 0.08, toon("#199499"), 0, 3.3, -4.25));
+  shadowAll(g, true, true);
+  return { group: g, update() {} };
+}
+
+const BUILDERS = {
+  office: buildOffice,
+  boardroom: buildOffice,
+  financial_institution: buildOffice,
+  riyadh_skyline: buildOffice,
+  street: buildStreet,
+  shop: buildShop,
+  retail_store: buildShop,
+  airport: buildAirport,
+  automotive_workshop: buildAutomotiveWorkshop,
+  international_hq: buildInternationalHQ,
+  hospital: buildHospital,
+};
 
 async function buildEnv(name) {
   const url = (cfg.envModels || {})[name];
@@ -592,17 +735,22 @@ window.initScene = async function (config) {
     renderer = new THREE.WebGLRenderer({ antialias: cfg.antialias !== false, preserveDrawingBuffer: true });
     renderer.setPixelRatio(1); renderer.setSize(cfg.width, cfg.height);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.08;
     renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     document.body.appendChild(renderer.domElement);
     scene = new THREE.Scene();
     scene.background = new THREE.Color("#cfe3f3");
     scene.fog = new THREE.Fog("#dfeaf3", 18, 70);
     camera = new THREE.PerspectiveCamera(cfg.portrait ? 46 : 38, cfg.width / cfg.height, 0.1, 200);
-    scene.add(new THREE.HemisphereLight("#ffffff", "#b9a88f", 1.6));
-    const sun = new THREE.DirectionalLight("#fff3e0", 2.4);
-    sun.position.set(4, 9, 6); sun.castShadow = true; sun.shadow.mapSize.set(1024, 1024);
+    // 3-point studio lighting: hemisphere fill + warm key sun + cool rear rim light
+    scene.add(new THREE.HemisphereLight("#eaf4ff", "#9a8f82", 1.35));
+    const sun = new THREE.DirectionalLight("#fff1d8", 2.5);
+    sun.position.set(4.5, 9, 6); sun.castShadow = true; sun.shadow.mapSize.set(1024, 1024);
     Object.assign(sun.shadow.camera, { left: -7, right: 7, top: 7, bottom: -7, near: 1, far: 30 });
     sun.shadow.bias = -0.0005; scene.add(sun);
+    const rim = new THREE.DirectionalLight("#bfe6ff", 1.15);
+    rim.position.set(-5, 4.5, -5.5); scene.add(rim);
     const needed = [...new Set(cfg.scenes.map((s) => s.env))];
     for (const name of needed) { envs[name] = await buildEnv(name); envs[name].group.visible = false; scene.add(envs[name].group); }
     if (cfg.character.glb) {
@@ -641,14 +789,36 @@ window.renderFrame = function (index, t, talk) {
   for (const [name, e] of Object.entries(envs)) e.group.visible = name === perf.env;
   envs[perf.env].update(t);
   const mapKeys = Object.keys(characterMap);
-  if (mapKeys.length > 0) {
-    const defKey = cfg.character.kind === "female" ? "female_abaya_navy" : "male_thobe_shemagh";
-    const key = (perf.character && characterMap[perf.character]) ? perf.character : defKey;
-    const active = characterMap[key] || characterMap[mapKeys[0]];
-    for (const c of Object.values(characterMap)) c.root.visible = c === active;
-    character = active;
+  if (Array.isArray(perf.characters) && perf.characters.length > 0 && mapKeys.length > 0) {
+    // Multi-character interaction mode: position each cast member, orient toward target, animate gestures.
+    for (const c of Object.values(characterMap)) c.root.visible = false;
+    perf.characters.forEach((slot, si) => {
+      const ch = characterMap[slot.preset] || characterMap[mapKeys[0]];
+      if (!ch) return;
+      ch.root.visible = true;
+      ch.root.position.set(slot.x || 0, 0, slot.z || 0.2);
+      const localPerf = {
+        facing: (slot.face_x || 0) < (slot.x || 0) ? "left" : "right",
+        gestures: [{ kind: slot.gesture || "explain", arm: si % 2 === 0 ? "near" : "far", start: 0, end: 999 }],
+      };
+      poseCharacter(ch, localPerf, t + si * 0.45, Math.max(0.25, talk || 0.4));
+      // Blend facing slightly toward the interacting partner (never full back-to-camera)
+      const dx = (slot.face_x || 0) - (slot.x || 0);
+      const dz = Math.max(0.6, Math.abs((slot.face_z || 0) - (slot.z || 0)) + 1.1);
+      ch.root.rotation.y = Math.atan2(dx, dz) * 0.72;
+      if (si === 0) character = ch;
+    });
+  } else {
+    if (mapKeys.length > 0) {
+      const defKey = cfg.character.kind === "female" ? "female_abaya_navy" : "male_thobe_shemagh";
+      const key = (perf.character && characterMap[perf.character]) ? perf.character : defKey;
+      const active = characterMap[key] || characterMap[mapKeys[0]];
+      for (const c of Object.values(characterMap)) c.root.visible = c === active;
+      active.root.position.set(0, 0, 0.2);
+      character = active;
+    }
+    if (character.glb) character.pose(perf, t, talk); else poseCharacter(character, perf, t, talk);
   }
-  if (character.glb) character.pose(perf, t, talk); else poseCharacter(character, perf, t, talk);
   placeCamera(perf, t);
   renderer.render(scene, camera);
   return renderer.domElement.toDataURL("image/jpeg", 0.9);
