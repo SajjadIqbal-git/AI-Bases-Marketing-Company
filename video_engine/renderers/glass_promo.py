@@ -364,7 +364,7 @@ def render_glass_promo(
     company_name, website, tagline, logo_path = _resolve_tenant_branding(company, locked_tagline=locked_tagline)
 
     w, h = frame_size(aspect_ratio)
-    target_s = max(10.0, float(seconds))
+    target_s = max(5.0, float(seconds))
     n_frames = int(round(target_s * fps))
 
     work = work_dir or output_path.with_suffix("")

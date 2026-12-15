@@ -1312,9 +1312,11 @@ export default function VideoWorkspace({
         jobSettings.animation_style === "cartoon_character"
         ? "2D Animated Video"
         : "3D Animated Video"
-      : activeJob.generation_mode === "talking_avatar"
-        ? "Talking Presenter"
-        : "Realistic AI Video"
+      : activeJob.generation_mode === "glass_promo"
+        ? "Glass Promo"
+        : activeJob.generation_mode === "talking_avatar"
+          ? "Talking Presenter"
+          : "Realistic AI Video"
     : "";
 
   const completedAssets =
@@ -1461,18 +1463,51 @@ export default function VideoWorkspace({
             {validatedPlan && (
               <div
                 id="planValidationBox"
-                className="mt-3 py-3 px-4 rounded-[10px] bg-surface-2 border border-line text-[0.8125rem]"
+                className="mt-3 py-3 px-4 rounded-[10px] bg-surface-2 border border-line text-[0.8125rem] space-y-2"
               >
-                <strong>
-                  Plan Validation: {validatedPlan.validation_status}
-                </strong>{" "}
-                · {validatedPlan.scenes?.length || 0} scenes · {validatedPlan.total_planned_duration}s planned
+                <div>
+                  <strong>
+                    Plan Validation: {validatedPlan.validation_status}
+                  </strong>{" "}
+                  · {validatedPlan.scenes?.length || 0} scenes · {validatedPlan.total_planned_duration}s planned
+                </div>
                 {validatedPlan.warnings?.length > 0 && (
-                  <ul className="mt-1.5 list-disc pl-5 text-amber-700">
+                  <ul className="list-disc pl-5 text-amber-700">
                     {validatedPlan.warnings.map((w, i) => (
                       <li key={i}>{w}</li>
                     ))}
                   </ul>
+                )}
+                {validatedPlan.validation_checks?.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5" id="planChecksList">
+                    {validatedPlan.validation_checks.map((c, i) => (
+                      <span
+                        key={i}
+                        className={`px-2 py-0.5 rounded-full text-[0.75rem] border ${
+                          c.status === "PASS"
+                            ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+                            : c.status === "FAIL"
+                              ? "bg-rose-50 border-rose-200 text-rose-800"
+                              : "bg-amber-50 border-amber-200 text-amber-800"
+                        }`}
+                        title={c.message}
+                      >
+                        {c.check}: {c.status}
+                      </span>
+                    ))}
+                  </div>
+                )}
+                {validatedPlan.scenes?.length > 0 && (
+                  <ol className="space-y-1 pl-4 list-decimal text-[0.78rem]" id="planScenesList">
+                    {validatedPlan.scenes.map((sc) => (
+                      <li key={sc.scene_id}>
+                        <strong>
+                          {sc.scene_id} ({sc.start_time}s–{sc.end_time}s, {sc.duration}s)
+                        </strong>
+                        : {sc.visual_description}
+                      </li>
+                    ))}
+                  </ol>
                 )}
               </div>
             )}
@@ -1503,7 +1538,7 @@ export default function VideoWorkspace({
             <p className={STEP_TITLE_CLS}>
               <span className={STEP_NUM_CLS}>2</span>Choose a style
             </p>
-            <div className="grid grid-cols-3 max-[720px]:grid-cols-1 gap-2.5" id="styleCards">
+            <div className="grid grid-cols-2 max-[720px]:grid-cols-1 gap-2.5" id="styleCards">
               <button
                 type="button"
                 className={styleCardClass(selectedStyle === "realistic", !realisticReady)}
@@ -1615,6 +1650,38 @@ export default function VideoWorkspace({
                   {freeMode
                     ? "A talking 2D or 3D character in moving scenes. Free."
                     : "A talking 2D or 3D character in moving scenes, or realistic stock footage with AI images. Free."}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                id="styleCardGlassPromo"
+                className={styleCardClass(selectedStyle === "glass_promo", false)}
+                aria-pressed={selectedStyle === "glass_promo"}
+                onClick={() => handleSelectStyle("glass_promo")}
+              >
+                <UiIcon
+                  name="realistic"
+                  size={22}
+                  className={styleIconBox(selectedStyle === "glass_promo")}
+                />
+                <span
+                  aria-hidden="true"
+                  className={`absolute top-3.5 right-3.5 w-4 h-4 rounded-full bg-surface ${
+                    selectedStyle === "glass_promo"
+                      ? "border-[5px] border-accent-strong"
+                      : "border-[1.5px] border-line-strong"
+                  }`}
+                />
+                <strong
+                  className={`pr-5 text-[0.9375rem] ${
+                    selectedStyle === "glass_promo" ? "text-brand-text" : ""
+                  }`}
+                >
+                  Glass Promo
+                </strong>
+                <span className={HINT_CLS}>
+                  Dark-teal frosted glassmorphism cards with 01–02–03 stepper, logo end card, voiceover and subtitles. Free.
                 </span>
               </button>
             </div>

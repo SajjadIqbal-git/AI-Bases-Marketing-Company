@@ -12,8 +12,7 @@ backups/
 web.config
 # Editor / assistant state
 .claude/
-# Test suite: kept locally, not committed
-tests/
+# Automated test suite is tracked in Git (Checkpoint D).
 # Frontend Node dependencies & build output
 node_modules/
 frontend/node_modules/
