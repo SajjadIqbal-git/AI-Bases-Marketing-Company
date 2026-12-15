@@ -61,10 +61,10 @@ const PROGRESS_STEPS = [
 ];
 
 const STEP_RAIL_CARD =
-  "relative ml-11 mb-3.5 max-[720px]:ml-0 bg-surface border border-line rounded-[14px] pt-4 px-5 pb-5 max-[720px]:p-4 shadow-card transition-[border-color,box-shadow] duration-150 focus-within:border-brand-line focus-within:shadow-[0_0_0_3px_var(--brand-soft),var(--shadow-card)] before:content-[''] before:absolute before:-left-[1.875rem] before:top-11 before:-bottom-3.5 before:w-0.5 before:bg-[linear-gradient(180deg,var(--brand-line),var(--accent-line))] last:before:hidden max-[720px]:before:hidden";
+  "relative ml-11 mb-3.5 max-[720px]:ml-0 bg-surface border border-line rounded-[14px] pt-4 px-5 pb-5 max-[720px]:p-4 shadow-card transition-[border-color,box-shadow] duration-150 focus-within:border-brand-line focus-within:shadow-[0_0_0_3px_var(--brand-soft),var(--shadow-card)] before:content-[''] before:absolute before:-left-7.5 before:top-11 before:-bottom-3.5 before:w-0.5 before:bg-linear-to-b before:from-brand-line before:to-accent-line last:before:hidden max-[720px]:before:hidden";
 
 const STEP_NUM_CLS =
-  "absolute -left-11 top-4 max-[720px]:static inline-grid place-items-center w-[1.875rem] h-[1.875rem] rounded-full text-white font-sans text-[0.8125rem] font-bold shrink-0 tabular-nums bg-[linear-gradient(135deg,#1769aa_0%,#0f8b8d_100%)] shadow-[0_4px_12px_-4px_rgba(23,105,170,0.55)]";
+  "absolute -left-11 top-4 max-[720px]:static inline-grid place-items-center w-7.5 h-7.5 rounded-full text-white font-sans text-[0.8125rem] font-bold shrink-0 tabular-nums bg-linear-135 from-[#1769aa] to-[#0f8b8d] shadow-[0_4px_12px_-4px_rgba(23,105,170,0.55)]";
 
 const STEP_TITLE_CLS =
   "flex items-center gap-2.5 m-0 mb-4 pt-0.5 font-display font-semibold text-[1.0625rem] text-brand-text";
@@ -1364,10 +1364,10 @@ export default function VideoWorkspace({
       ? "aspect-video h-auto w-full"
       : aspectRatio === "1:1"
         ? "aspect-square h-auto w-[min(100%,360px)]"
-        : "aspect-[9/16] h-[min(420px,62vh)] w-auto max-w-full";
+        : "aspect-9/16 h-[min(420px,62vh)] w-auto max-w-full";
 
   const styleIconBox = (selected) =>
-    `mb-1 p-1.5 w-[2.125rem] h-[2.125rem] rounded-[8px] box-border ${
+    `mb-1 p-1.5 w-8.5 h-8.5 rounded-lg box-border ${
       selected ? "text-white bg-accent-strong" : "text-brand-text bg-brand-soft"
     }`;
 
@@ -1380,7 +1380,7 @@ export default function VideoWorkspace({
     >
       <section>
         <div className="mb-4">
-          <h2 className="mb-0.5 text-[1.5rem] text-brand-text" id="videoPlatformTitle">
+          <h2 className="mb-0.5 text-2xl text-brand-text" id="videoPlatformTitle">
             {meta.display_name} video
           </h2>
           <p className={`${HINT_CLS} m-0 text-[0.9375rem]`} id="videoPlatformSub">
@@ -1406,7 +1406,7 @@ export default function VideoWorkspace({
                 name="prompt"
                 rows={8}
                 maxLength={10000}
-                className="min-h-[170px] resize-y"
+                className="min-h-42.5 resize-y"
                 placeholder="Describe the scenario, scenes, product, audience, tone, and the one action viewers should take. You can paste a detailed multi-scene brief here."
                 value={prompt}
                 onChange={(e) => setPrompt(e.target.value)}
@@ -1485,7 +1485,7 @@ export default function VideoWorkspace({
                     {validatedPlan.validation_checks.map((c, i) => (
                       <span
                         key={i}
-                        className={`px-2 py-0.5 rounded-full text-[0.75rem] border ${
+                        className={`px-2 py-0.5 rounded-full text-xs border ${
                           c.status === "PASS"
                             ? "bg-emerald-50 border-emerald-200 text-emerald-800"
                             : c.status === "FAIL"
@@ -1998,7 +1998,7 @@ export default function VideoWorkspace({
             <div
               ref={costWrapRef}
               id="costApproveWrap"
-              className="m-0 mb-4 py-4 px-[1.125rem] rounded-[10px] bg-brand-soft border border-brand-line border-l-4 border-l-brand"
+              className="m-0 mb-4 py-4 px-4.5 rounded-[10px] bg-brand-soft border border-brand-line border-l-4 border-l-brand"
               hidden={!readinessLoaded || costKind === "free"}
             >
               <p
@@ -2010,7 +2010,7 @@ export default function VideoWorkspace({
                 {estimateMeta}
               </p>
               <label
-                className={`${CHECKLINE_CLS} py-3 px-3.5 rounded-[8px] border transition-colors ${
+                className={`${CHECKLINE_CLS} py-3 px-3.5 rounded-lg border transition-colors ${
                   estimateState !== "ok"
                     ? "cursor-not-allowed bg-surface border-brand-line [&_span]:text-muted"
                     : costApproved
@@ -2029,7 +2029,7 @@ export default function VideoWorkspace({
               </label>
             </div>
             <p
-              className="m-0 mb-4 flex gap-2 items-center py-2.5 px-3 rounded-[8px] bg-accent-soft text-accent-text font-semibold text-[0.8125rem]"
+              className="m-0 mb-4 flex gap-2 items-center py-2.5 px-3 rounded-lg bg-accent-soft text-accent-text font-semibold text-[0.8125rem]"
               hidden={!readinessLoaded || costKind !== "free"}
             >
               <UiIcon name="check" size={16} />
@@ -2048,11 +2048,11 @@ export default function VideoWorkspace({
       </section>
 
       <section
-        className="sticky top-6 max-[1100px]:static min-[1101px]:max-h-[calc(100vh-3rem)] min-[1101px]:overflow-y-auto min-[1101px]:overscroll-contain min-[1101px]:rounded-[14px] [scrollbar-width:thin]"
+        className="sticky top-6 max-[1100px]:static min-[1101px]:max-h-[calc(100vh-3rem)] min-[1101px]:overflow-y-auto min-[1101px]:overscroll-contain min-[1101px]:rounded-[14px] scrollbar-thin"
         aria-label="Video preview"
       >
         <article className={CARD_CLS}>
-          <header className="py-4 px-[1.125rem] flex gap-3 items-center border-b border-brand-line bg-[linear-gradient(180deg,var(--brand-soft),var(--surface))]">
+          <header className="py-4 px-4.5 flex gap-3 items-center border-b border-brand-line bg-linear-to-b from-brand-soft to-surface">
             <span
               className="w-10 h-10 rounded-full grid place-items-center shrink-0 bg-brand text-brand-ink font-display font-semibold shadow-[0_0_0_2px_var(--surface),0_0_0_4px_var(--accent)]"
               aria-hidden="true"
@@ -2079,14 +2079,14 @@ export default function VideoWorkspace({
             {primaryAsset ? (
               <video
                 key={primaryAsset.media_url}
-                className="w-full max-h-[min(560px,70vh)] object-contain rounded-[6px] bg-monitor block"
+                className="w-full max-h-[min(560px,70vh)] object-contain rounded-md bg-monitor block"
                 controls
                 playsInline
                 src={primaryAsset.media_url}
               />
             ) : (
               <div
-                className={`${monitorMissingBoxCls} grid place-items-center content-center gap-3 text-side-muted border border-dashed border-side-line rounded-[8px] p-6 text-center text-[0.8125rem] bg-[rgba(255,255,255,0.04)]`}
+                className={`${monitorMissingBoxCls} grid place-items-center content-center gap-3 text-side-muted border border-dashed border-side-line rounded-lg p-6 text-center text-[0.8125rem] bg-white/4`}
               >
                 {activeJob
                   ? "Your video is being made. The preview appears here when it is ready."
@@ -2096,7 +2096,7 @@ export default function VideoWorkspace({
           </div>
 
           {activeJob && (
-            <div id="progressPanel" className="py-4 px-[1.125rem]">
+            <div id="progressPanel" className="py-4 px-4.5">
               <div className="flex items-center justify-between gap-3">
                 <strong>Progress</strong>
                 <p id="activeJobStatus" className={statusPillClass(jobTone)} role="status">
@@ -2110,7 +2110,7 @@ export default function VideoWorkspace({
                   return (
                     <li
                       key={idx}
-                      className={`relative flex items-center gap-3 min-h-[2.125rem] py-1 text-[0.8125rem] ${
+                      className={`relative flex items-center gap-3 min-h-8.5 py-1 text-[0.8125rem] ${
                         isActive
                           ? "text-brand-text font-semibold"
                           : isDone
@@ -2121,14 +2121,14 @@ export default function VideoWorkspace({
                       {idx > 0 && (
                         <span
                           aria-hidden="true"
-                          className={`absolute left-[calc(0.5625rem-1px)] bottom-[calc(50%+0.5625rem)] h-[calc(100%-1.125rem)] w-0.5 ${
+                          className={`absolute left-2 bottom-[calc(50%+0.5625rem)] h-[calc(100%-1.125rem)] w-0.5 ${
                             isDone || isActive ? "bg-accent-strong" : "bg-line"
                           }`}
                         />
                       )}
                       <span
                         aria-hidden="true"
-                        className={`relative z-[1] w-[1.125rem] h-[1.125rem] rounded-full shrink-0 border-2 grid place-items-center ${
+                        className={`relative z-1 w-4.5 h-4.5 rounded-full shrink-0 border-2 grid place-items-center ${
                           isDone
                             ? "border-accent-strong bg-accent-strong text-white"
                             : isActive
@@ -2159,7 +2159,7 @@ export default function VideoWorkspace({
           )}
 
           {primaryAsset && (
-            <div id="resultMetaPanel" className="py-4 px-[1.125rem]">
+            <div id="resultMetaPanel" className="py-4 px-4.5">
               <p className="m-0 mb-3.5 text-[0.8125rem] text-muted whitespace-pre-line">
                 {jobInfoText}
               </p>
