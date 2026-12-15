@@ -696,7 +696,16 @@ function placeCamera(perf, t) {
   if (perf.index === 0) punch *= lerp(1.14, 1.0, smooth((t - perf.start) / 1.1));
   if (perf.prop === "invoice" && perf.propT > 0) punch *= lerp(1.0, 0.9, smooth((t - perf.propT) / 0.8));
   if (perf.kind === "cta") punch *= lerp(0.9, 1.0, smooth((t - perf.start) / 1.2));
-  const dist = sh.dist * (portrait ? 1.0 : 0.82) * lerp(1.0, 0.9, p) * punch;
+  const multiChar = Array.isArray(perf.characters) && perf.characters.length > 1;
+  const aspect = camera ? camera.aspect : (cfg.width / cfg.height);
+  // Keep existing 16:9 framing unchanged (0.82); pull back on 1:1 square and 9:16 portrait so characters stay inside frame.
+  let aspectScale = 0.82;
+  if (aspect < 0.9) {
+    aspectScale = multiChar ? 1.65 : 1.15;
+  } else if (aspect < 1.45) {
+    aspectScale = multiChar ? 1.25 : 1.02;
+  }
+  const dist = sh.dist * aspectScale * lerp(1.0, 0.9, p) * punch;
   const ang = ANGLES[perf.index % ANGLES.length] + (p - 0.5) * sh.sweep * 2;
   // Portrait: the title sits on top and captions at the bottom, so aim slightly above the subject.
   const tgtY = sh.tgtY + (portrait ? 0.12 : 0.0);

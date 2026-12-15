@@ -326,7 +326,9 @@ def _resolve_tenant_branding(company: dict[str, Any] | None, locked_tagline: str
     """
     c = company or {}
     company_name = str(c.get("company_name") or "Your Company").strip()
-    website = str(c.get("website") or "").replace("https://", "").replace("http://", "").strip("/")
+    from video_engine.storyboard_director import _sanitize_website
+
+    website = _sanitize_website(str(c.get("website") or ""))
     tagline = (locked_tagline or str(c.get("tagline") or "")).strip()
 
     logo_path: Path | None = None
@@ -530,10 +532,11 @@ def render_glass_promo(
                 d.text((w / 2 - nw / 2, int(h * 0.50)), company_name, font=f_end_name, fill=(*WHITE, 255))
                 tw = d.textlength(tagline, font=f_end_tag)
                 d.text((w / 2 - tw / 2, int(h * 0.57)), tagline, font=f_end_tag, fill=(*MUTED_LIGHT, 240))
-                uw = d.textlength(website, font=f_end_url)
-                pill_x0, pill_x1 = int(w / 2 - uw / 2 - 28), int(w / 2 + uw / 2 + 28)
-                d.rounded_rectangle([pill_x0, int(h * 0.64), pill_x1, int(h * 0.705)], radius=22, fill=(*ACCENT_CYAN, 235))
-                d.text((w / 2 - uw / 2, int(h * 0.652)), website, font=f_end_url, fill=(*TEAL_DEEP, 255))
+                if website:
+                    uw = d.textlength(website, font=f_end_url)
+                    pill_x0, pill_x1 = int(w / 2 - uw / 2 - 28), int(w / 2 + uw / 2 + 28)
+                    d.rounded_rectangle([pill_x0, int(h * 0.64), pill_x1, int(h * 0.705)], radius=22, fill=(*ACCENT_CYAN, 235))
+                    d.text((w / 2 - uw / 2, int(h * 0.652)), website, font=f_end_url, fill=(*TEAL_DEEP, 255))
 
             # Clean bottom safe-zone caption bar
             active_cap = next((txt for s, e, txt in chunks if s <= t <= e), "")

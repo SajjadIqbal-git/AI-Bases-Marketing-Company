@@ -349,3 +349,61 @@ def test_requirements_parser_accepts_inline_and_multiline_locked_fields():
     inline_unquoted = "Create a promo. VOICEOVER: Unquoted narration. TAGLINE: Unquoted tagline."
     assert extract_locked_voiceover(inline_unquoted) == ("Unquoted narration.", True)
     assert extract_locked_tagline(inline_unquoted) == ("Unquoted tagline.", True)
+
+
+def test_arabic_shaping_and_mixed_text_preservation():
+    from video_engine.motion_graphics import has_arabic, shape_text
+
+    assert has_arabic("شريكك الموثوق") is True
+    assert has_arabic("BlueLedger CPA") is False
+    en = "BlueLedger Advisory & CPAs"
+    assert shape_text(en) == en
+    ar = "شريكك الموثوق في النجاح المالي."
+    shaped = shape_text(ar)
+    assert shaped != ar  # reshaped & BiDi-ordered
+    mixed = "شركة BlueLedger في الرياض"
+    shaped_mixed = shape_text(mixed)
+    assert "BlueLedger" in shaped_mixed
+
+
+def test_endcard_wraps_arabic_tagline_across_aspect_ratios():
+    from PIL import Image
+    from video_engine.motion_graphics import draw_brand_endcard
+    from video_engine.storyboard_director import BrandPalette
+
+    pal = BrandPalette(
+        company_name="BlueLedger CPA",
+        website="",
+        tagline="شريكك الموثوق في النجاح المالي والنمو المستدام للشركات.",
+        primary=(11, 56, 66),
+        secondary=(16, 38, 62),
+        accent=(46, 196, 212),
+    )
+    for w, h in ((1280, 720), (720, 1280), (1080, 1080)):
+        canvas = Image.new("RGBA", (w, h), (15, 35, 50, 255))
+        draw_brand_endcard(canvas, pal, reveal=1.0)
+        assert canvas.size == (w, h)
+
+
+def test_glass_promo_rejects_email_website():
+    from video_engine.renderers.glass_promo import _resolve_tenant_branding
+
+    _name, website, _tag, _logo = _resolve_tenant_branding({
+        "id": 1,
+        "company_name": "BlueLedger CPA",
+        "website": "https://abdulbais@blueledger.sa",
+    })
+    assert website == ""
+    _name2, website2, _tag2, _logo2 = _resolve_tenant_branding({
+        "id": 1,
+        "company_name": "BlueLedger CPA",
+        "website": "https://blueledger.sa/",
+    })
+    assert website2 == "blueledger.sa"
+
+
+def test_scene_js_has_responsive_camera_framing():
+    js = Path("assets/3d/scene.js").read_text(encoding="utf-8")
+    assert "let aspectScale = 0.82;" in js
+    assert "aspect < 0.9" in js
+    assert "aspect < 1.45" in js

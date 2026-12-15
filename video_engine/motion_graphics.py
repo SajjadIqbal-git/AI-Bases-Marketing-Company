@@ -14,6 +14,62 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 from video_engine.storyboard_director import BrandPalette
 
+try:
+    import arabic_reshaper as _arabic_reshaper
+    from bidi.algorithm import get_display as _bidi_get_display
+except Exception:  # pragma: no cover - optional fallback guard
+    _arabic_reshaper = None
+    _bidi_get_display = None
+
+
+def has_arabic(text: str) -> bool:
+    """Return True if text contains any Arabic Unicode characters."""
+    return any("\u0600" <= ch <= "\u06FF" or "\u0750" <= ch <= "\u077F" or "\u08A0" <= ch <= "\u08FF" for ch in (text or ""))
+
+
+def shape_text(text: str) -> str:
+    """Shape Arabic glyphs and apply BiDi ordering for Pillow rendering. Preserves English unchanged."""
+    s = str(text or "")
+    if not s or not has_arabic(s):
+        return s
+    if _arabic_reshaper is not None and _bidi_get_display is not None:
+        try:
+            return _bidi_get_display(_arabic_reshaper.reshape(s))
+        except Exception:  # noqa: BLE001
+            return s
+    return s
+
+
+def wrap_text(
+    draw: ImageDraw.ImageDraw,
+    text: str,
+    font: Any,
+    max_width: float,
+    max_lines: int = 2,
+) -> list[str]:
+    """Word-wrap logical text to fit max_width/max_lines, then shape each line for BiDi/Arabic."""
+    words = " ".join(str(text or "").split()).split(" ")
+    if not words or words == [""]:
+        return []
+    logical_lines: list[str] = []
+    cur = ""
+    for w in words:
+        cand = f"{cur} {w}".strip()
+        if not cur or draw.textlength(shape_text(cand), font=font) <= max_width:
+            cur = cand
+            continue
+        logical_lines.append(cur)
+        if len(logical_lines) >= max_lines:
+            last = logical_lines[-1]
+            while last and draw.textlength(shape_text(f"{last}…"), font=font) > max_width:
+                last = last.rsplit(" ", 1)[0] if " " in last else last[:-1]
+            logical_lines[-1] = f"{last}…" if last else f"{w[:3]}…"
+            return [shape_text(ln) for ln in logical_lines]
+        cur = w
+    if cur:
+        logical_lines.append(cur)
+    return [shape_text(ln) for ln in logical_lines[:max_lines]]
+
 
 def load_font(size: int, *, bold: bool = False) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
     for p in (
@@ -128,32 +184,65 @@ def draw_brand_endcard(
     reveal: float = 1.0,
 ) -> None:
     w, h = canvas.size
+    portrait = h > w
+    square = abs(w - h) < min(w, h) * 0.15
     k = ease_out_cubic(reveal)
     overlay = Image.new("RGBA", (w, h), (*palette.primary, int(205 * k)))
     canvas.alpha_composite(overlay)
-    box = (int(w * 0.20), int(h * 0.18), int(w * 0.80), int(h * 0.80))
+    if portrait:
+        box = (int(w * 0.08), int(h * 0.22), int(w * 0.92), int(h * 0.78))
+    elif square:
+        box = (int(w * 0.10), int(h * 0.18), int(w * 0.90), int(h * 0.80))
+    else:
+        box = (int(w * 0.20), int(h * 0.18), int(w * 0.80), int(h * 0.80))
     draw_glass_panel(canvas, box, tint_rgb=palette.secondary, fill_alpha=88, radius=28, border_alpha=170)
 
     d = ImageDraw.Draw(canvas)
-    cy = int(h * 0.36)
+    box_w = box[2] - box[0]
+    inner_max_w = max(140.0, box_w - 64.0)
+
+    cy = int(box[1] + (box[3] - box[1]) * 0.29)
     if palette.logo_path and Path(palette.logo_path).is_file():
         logo = Image.open(palette.logo_path).convert("RGBA")
-        ratio = min((w * 0.30) / max(1, logo.width), (h * 0.15) / max(1, logo.height))
+        max_lw = box_w * 0.56
+        max_lh = (box[3] - box[1]) * 0.24
+        ratio = min(max_lw / max(1, logo.width), max_lh / max(1, logo.height))
         lw, lh = max(1, int(logo.width * ratio)), max(1, int(logo.height * ratio))
         logo = logo.resize((lw, lh), Image.Resampling.LANCZOS)
-        d.rounded_rectangle([w // 2 - lw // 2 - 22, cy - lh // 2 - 14, w // 2 + lw // 2 + 22, cy + lh // 2 + 14],
-                            radius=16, fill=(255, 255, 255, 245))
+        d.rounded_rectangle(
+            [w // 2 - lw // 2 - 20, cy - lh // 2 - 12, w // 2 + lw // 2 + 20, cy + lh // 2 + 12],
+            radius=16, fill=(255, 255, 255, 245),
+        )
         canvas.alpha_composite(logo, (w // 2 - lw // 2, cy - lh // 2))
 
-    f_name = load_font(max(24, int(h * 0.046)), bold=True)
-    f_tag = load_font(max(17, int(h * 0.029)), bold=False)
-    f_url = load_font(max(15, int(h * 0.024)), bold=True)
-    nw = d.textlength(palette.company_name, font=f_name)
-    d.text((w / 2 - nw / 2, int(h * 0.50)), palette.company_name, font=f_name, fill=(255, 255, 255, 255))
-    tw = d.textlength(palette.tagline, font=f_tag)
-    d.text((w / 2 - tw / 2, int(h * 0.58)), palette.tagline, font=f_tag, fill=(216, 234, 242, 240))
+    name_sz = max(24, int(min(w, h) * (0.056 if portrait else 0.060)))
+    tag_sz = max(17, int(min(w, h) * (0.036 if portrait else 0.038)))
+    url_sz = max(15, int(min(w, h) * 0.030))
+    f_name = load_font(name_sz, bold=True)
+    f_tag = load_font(tag_sz, bold=False)
+    f_url = load_font(url_sz, bold=True)
+
+    y_cursor = int(box[1] + (box[3] - box[1]) * 0.50)
+    name_lines = wrap_text(d, palette.company_name, f_name, inner_max_w, max_lines=2)
+    for ln in name_lines:
+        nw = d.textlength(ln, font=f_name)
+        d.text((w / 2 - nw / 2, y_cursor), ln, font=f_name, fill=(255, 255, 255, 255))
+        y_cursor += int(name_sz * 1.25)
+
+    y_cursor += int(min(w, h) * 0.015)
+    tag_lines = wrap_text(d, palette.tagline, f_tag, inner_max_w, max_lines=3)
+    for ln in tag_lines:
+        tw = d.textlength(ln, font=f_tag)
+        d.text((w / 2 - tw / 2, y_cursor), ln, font=f_tag, fill=(216, 234, 242, 240))
+        y_cursor += int(tag_sz * 1.32)
+
     if palette.website:
-        uw = d.textlength(palette.website, font=f_url)
-        d.rounded_rectangle([int(w / 2 - uw / 2 - 26), int(h * 0.66), int(w / 2 + uw / 2 + 26), int(h * 0.72)],
-                            radius=20, fill=(*palette.accent, 240))
-        d.text((w / 2 - uw / 2, int(h * 0.672)), palette.website, font=f_url, fill=(10, 28, 36, 255))
+        site_txt = shape_text(palette.website)
+        uw = d.textlength(site_txt, font=f_url)
+        pill_y0 = min(box[3] - int(url_sz * 2.2) - 18, y_cursor + int(min(w, h) * 0.025))
+        pill_y1 = pill_y0 + int(url_sz * 1.85)
+        d.rounded_rectangle(
+            [int(w / 2 - uw / 2 - 26), pill_y0, int(w / 2 + uw / 2 + 26), pill_y1],
+            radius=20, fill=(*palette.accent, 240),
+        )
+        d.text((w / 2 - uw / 2, pill_y0 + int(url_sz * 0.32)), site_txt, font=f_url, fill=(10, 28, 36, 255))

@@ -24,7 +24,10 @@ from video_engine.motion_graphics import (
     draw_kpi_chart_card,
     draw_progress_stepper,
     ease_out_cubic,
+    has_arabic,
     load_font,
+    shape_text,
+    wrap_text,
 )
 from video_engine.renderers.glass_promo import _synthesize_ambient_music
 from video_engine.renderers.render_3d import ThreeRenderer
@@ -41,36 +44,7 @@ def _hex(rgb: tuple[int, int, int]) -> str:
     return "#%02x%02x%02x" % rgb
 
 
-def _wrap_text(
-    draw: ImageDraw.ImageDraw,
-    text: str,
-    font: Any,
-    max_width: float,
-    max_lines: int = 2,
-) -> list[str]:
-    """Word-wrap text to fit within max_width and max_lines without mid-word truncation."""
-    words = " ".join((text or "").split()).split(" ")
-    if not words or words == [""]:
-        return []
-    lines: list[str] = []
-    cur = ""
-    for i, w in enumerate(words):
-        cand = f"{cur} {w}".strip()
-        if not cur or draw.textlength(cand, font=font) <= max_width:
-            cur = cand
-            continue
-        lines.append(cur)
-        if len(lines) >= max_lines:
-            # Ellipsize cleanly on the last allowed line
-            last = lines[-1]
-            while last and draw.textlength(f"{last}…", font=font) > max_width:
-                last = last.rsplit(" ", 1)[0] if " " in last else last[:-1]
-            lines[-1] = f"{last}…" if last else f"{w[:3]}…"
-            return lines
-        cur = w
-    if cur:
-        lines.append(cur)
-    return lines[:max_lines]
+_wrap_text = wrap_text
 
 
 def _resolve_music_track(
@@ -236,19 +210,27 @@ def produce_commercial_video(
                 draw_progress_stepper(base, width, height, min(2, bi), 3, overall_step_p, sb.palette)
 
                 # Bottom-left frosted glass title card (keeps main characters unobstructed!)
+                is_ar = sb.language == "ar" or has_arabic(beat.headline) or has_arabic(beat.subtext)
                 k_in = ease_out_cubic(local_t / 0.45)
-                dx = int((1.0 - k_in) * -32)
-                card = (int(width * 0.04) + dx, int(height * 0.66), int(width * 0.44) + dx, int(height * 0.84))
+                dx = int((1.0 - k_in) * (32 if is_ar else -32))
+                card_right = 0.54 if height > width else (0.48 if abs(width - height) < 100 else 0.44)
+                card = (int(width * 0.04) + dx, int(height * 0.66), int(width * card_right) + dx, int(height * 0.84))
                 draw_glass_panel(base, card, tint_rgb=sb.palette.primary, fill_alpha=110, radius=18)
                 d = ImageDraw.Draw(base)
-                d.rounded_rectangle([card[0] + 18, card[1] + 20, card[0] + 24, card[3] - 20], radius=3, fill=(*sb.palette.accent, 255))
+                if is_ar:
+                    d.rounded_rectangle([card[2] - 24, card[1] + 20, card[2] - 18, card[3] - 20], radius=3, fill=(*sb.palette.accent, 255))
+                else:
+                    d.rounded_rectangle([card[0] + 18, card[1] + 20, card[0] + 24, card[3] - 20], radius=3, fill=(*sb.palette.accent, 255))
                 text_max_w = max(80.0, (card[2] - card[0]) - 54.0)
                 hl_lines = _wrap_text(d, beat.headline, f_title, text_max_w, max_lines=1)
                 if hl_lines:
-                    d.text((card[0] + 36, card[1] + 18), hl_lines[0], font=f_title, fill=(255, 255, 255, 255))
+                    hx = (card[2] - 36 - d.textlength(hl_lines[0], font=f_title)) if is_ar else (card[0] + 36)
+                    d.text((hx, card[1] + 18), hl_lines[0], font=f_title, fill=(255, 255, 255, 255))
                 sub_lines = _wrap_text(d, beat.subtext, f_sub, text_max_w, max_lines=2)
+                sub_y0 = card[1] + (78 if is_ar else 62)
                 for li, ln in enumerate(sub_lines):
-                    d.text((card[0] + 36, card[1] + 62 + li * max(20, int(height * 0.030))), ln, font=f_sub, fill=(215, 234, 242, 240))
+                    sx = (card[2] - 36 - d.textlength(ln, font=f_sub)) if is_ar else (card[0] + 36)
+                    d.text((sx, sub_y0 + li * max(22, int(height * 0.032))), ln, font=f_sub, fill=(215, 234, 242, 240))
 
                 # Right-side floating animated KPI chart card on context/solution beats
                 if beat.beat_type in ("context", "solution"):
@@ -256,15 +238,21 @@ def produce_commercial_video(
                     draw_kpi_chart_card(base, kpi_box, beat.kpi_bars, local_p, sb.palette,
                                         title="GROWTH" if beat.beat_type == "context" else "IMPACT")
 
-            # Clean bottom subtitle bar
+            # Clean bottom subtitle bar (Arabic-shaped and wrapped safely inside frame width)
             active_cap = next((txt for s, e, txt in chunks if s <= t <= e), "")
             if active_cap:
                 dc = ImageDraw.Draw(base)
-                tw = dc.textlength(active_cap, font=f_cap)
+                shaped_cap = shape_text(active_cap)
+                max_cap_w = width * 0.86
+                tw = dc.textlength(shaped_cap, font=f_cap)
+                if tw > max_cap_w:
+                    cap_lines = wrap_text(dc, active_cap, f_cap, max_cap_w, max_lines=2)
+                    shaped_cap = cap_lines[0] if cap_lines else shaped_cap
+                    tw = dc.textlength(shaped_cap, font=f_cap)
                 px0, px1 = int(width / 2 - tw / 2 - 20), int(width / 2 + tw / 2 + 20)
                 py0, py1 = int(height * 0.885), int(height * 0.955)
                 dc.rounded_rectangle([px0, py0, px1, py1], radius=12, fill=(6, 18, 26, 205))
-                dc.text((width / 2 - tw / 2, py0 + 10), active_cap, font=f_cap, fill=(255, 255, 255, 255))
+                dc.text((width / 2 - tw / 2, py0 + 10), shaped_cap, font=f_cap, fill=(255, 255, 255, 255))
 
             enc.stdin.write(base.convert("RGB").tobytes())
         enc.stdin.close()
