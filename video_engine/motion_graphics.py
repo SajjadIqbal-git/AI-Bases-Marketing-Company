@@ -7,6 +7,7 @@ Pillow RGBA (CPU-only, low RAM, zero browser required).
 
 from __future__ import annotations
 
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -89,6 +90,54 @@ def ease_out_cubic(x: float) -> float:
     return 1.0 - (1.0 - x) ** 3
 
 
+@lru_cache(maxsize=64)
+def _cached_glass_shadow(cw: int, ch: int, radius: int) -> Image.Image:
+    """Pre-blurred local drop shadow RGBA image (avoids full-canvas GaussianBlur every frame)."""
+    pad = 28
+    sw, sh = cw + pad * 2, ch + pad * 2
+    img = Image.new("RGBA", (sw, sh), (0, 0, 0, 0))
+    ImageDraw.Draw(img).rounded_rectangle(
+        [pad + 4, pad + 10, pad + cw + 4, pad + ch + 12],
+        radius=radius,
+        fill=(0, 8, 16, 110),
+    )
+    return img.filter(ImageFilter.GaussianBlur(radius=12))
+
+
+@lru_cache(maxsize=64)
+def _cached_glass_mask(cw: int, ch: int, radius: int) -> Image.Image:
+    mask = Image.new("L", (cw, ch), 0)
+    ImageDraw.Draw(mask).rounded_rectangle([0, 0, cw, ch], radius=radius, fill=255)
+    return mask
+
+
+@lru_cache(maxsize=64)
+def _cached_glass_reflection(cw: int, ch: int) -> Image.Image:
+    refl = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+    ImageDraw.Draw(refl).polygon(
+        [(0, 0), (int(cw * 0.48), 0), (int(cw * 0.18), ch), (0, ch)],
+        fill=(255, 255, 255, 20),
+    )
+    return refl
+
+
+@lru_cache(maxsize=64)
+def _cached_glass_edge(cw: int, ch: int, radius: int, border_alpha: int) -> Image.Image:
+    edge = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+    ImageDraw.Draw(edge).rounded_rectangle(
+        [0, 0, cw - 1, ch - 1],
+        radius=radius,
+        outline=(220, 245, 255, border_alpha),
+        width=2,
+    )
+    return edge
+
+
+@lru_cache(maxsize=64)
+def _cached_glass_tint(cw: int, ch: int, tint_rgb: tuple[int, int, int], fill_alpha: int) -> Image.Image:
+    return Image.new("RGBA", (cw, ch), (*tint_rgb, fill_alpha))
+
+
 def draw_glass_panel(
     canvas: Image.Image,
     box: tuple[int, int, int, int],
@@ -100,27 +149,29 @@ def draw_glass_panel(
     border_alpha: int = 145,
 ) -> None:
     x0, y0, x1, y1 = max(0, box[0]), max(0, box[1]), min(canvas.width, box[2]), min(canvas.height, box[3])
-    if x1 <= x0 + 6 or y1 <= y0 + 6:
+    cw, ch = x1 - x0, y1 - y0
+    if cw <= 6 or ch <= 6:
         return
-    shadow = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
-    ImageDraw.Draw(shadow).rounded_rectangle([x0 + 4, y0 + 10, x1 + 4, y1 + 12], radius=radius, fill=(0, 8, 16, 110))
-    shadow = shadow.filter(ImageFilter.GaussianBlur(radius=12))
-    canvas.alpha_composite(shadow)
 
+    # 1. Cached local drop shadow (composited only over panel+pad region, clipped safely at canvas edges)
+    pad = 28
+    shadow = _cached_glass_shadow(cw, ch, radius)
+    sx0, sy0 = x0 - pad, y0 - pad
+    crop_l, crop_t = max(0, -sx0), max(0, -sy0)
+    crop_r = min(shadow.width, canvas.width - sx0)
+    crop_b = min(shadow.height, canvas.height - sy0)
+    if crop_r > crop_l and crop_b > crop_t:
+        sh_slice = shadow if (crop_l == 0 and crop_t == 0 and crop_r == shadow.width and crop_b == shadow.height) else shadow.crop((crop_l, crop_t, crop_r, crop_b))
+        canvas.alpha_composite(sh_slice, dest=(sx0 + crop_l, sy0 + crop_t))
+
+    # 2. Local frosted background blur + cached tint + cached specular reflection
     crop = canvas.crop((x0, y0, x1, y1)).filter(ImageFilter.GaussianBlur(radius=blur_radius))
-    frosted = Image.alpha_composite(crop, Image.new("RGBA", crop.size, (*tint_rgb, fill_alpha)))
-    refl = Image.new("RGBA", crop.size, (0, 0, 0, 0))
-    cw, ch = crop.size
-    ImageDraw.Draw(refl).polygon([(0, 0), (int(cw * 0.48), 0), (int(cw * 0.18), ch), (0, ch)], fill=(255, 255, 255, 20))
-    frosted = Image.alpha_composite(frosted, refl)
+    frosted = Image.alpha_composite(crop, _cached_glass_tint(cw, ch, tint_rgb, fill_alpha))
+    frosted = Image.alpha_composite(frosted, _cached_glass_reflection(cw, ch))
 
-    mask = Image.new("L", crop.size, 0)
-    ImageDraw.Draw(mask).rounded_rectangle([0, 0, cw, ch], radius=radius, fill=255)
-    canvas.paste(frosted, (x0, y0), mask)
-
-    edge = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
-    ImageDraw.Draw(edge).rounded_rectangle([x0, y0, x1, y1], radius=radius, outline=(220, 245, 255, border_alpha), width=2)
-    canvas.alpha_composite(edge)
+    # 3. Cached rounded-rectangle mask paste + cached local border overlay
+    canvas.paste(frosted, (x0, y0), _cached_glass_mask(cw, ch, radius))
+    canvas.alpha_composite(_cached_glass_edge(cw, ch, radius, border_alpha), dest=(x0, y0))
 
 
 def draw_kpi_chart_card(

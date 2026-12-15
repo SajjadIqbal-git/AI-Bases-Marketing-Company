@@ -793,9 +793,15 @@ window.sceneInfo = function () {
            character: character.glb ? "glb" : cfg.character.kind };
 };
 
+let _lastActiveEnv = null;
+const _reusableLocalPerf = { facing: "right", gestures: [{ kind: "explain", arm: "near", start: 0, end: 999 }] };
+
 window.renderFrame = function (index, t, talk) {
   const perf = cfg.scenes[index];
-  for (const [name, e] of Object.entries(envs)) e.group.visible = name === perf.env;
+  if (_lastActiveEnv !== perf.env) {
+    for (const [name, e] of Object.entries(envs)) e.group.visible = name === perf.env;
+    _lastActiveEnv = perf.env;
+  }
   envs[perf.env].update(t);
   const mapKeys = Object.keys(characterMap);
   if (Array.isArray(perf.characters) && perf.characters.length > 0 && mapKeys.length > 0) {
@@ -806,11 +812,10 @@ window.renderFrame = function (index, t, talk) {
       if (!ch) return;
       ch.root.visible = true;
       ch.root.position.set(slot.x || 0, 0, slot.z || 0.2);
-      const localPerf = {
-        facing: (slot.face_x || 0) < (slot.x || 0) ? "left" : "right",
-        gestures: [{ kind: slot.gesture || "explain", arm: si % 2 === 0 ? "near" : "far", start: 0, end: 999 }],
-      };
-      poseCharacter(ch, localPerf, t + si * 0.45, Math.max(0.25, talk || 0.4));
+      _reusableLocalPerf.facing = (slot.face_x || 0) < (slot.x || 0) ? "left" : "right";
+      _reusableLocalPerf.gestures[0].kind = slot.gesture || "explain";
+      _reusableLocalPerf.gestures[0].arm = si % 2 === 0 ? "near" : "far";
+      poseCharacter(ch, _reusableLocalPerf, t + si * 0.45, Math.max(0.25, talk || 0.4));
       // Blend facing slightly toward the interacting partner (never full back-to-camera)
       const dx = (slot.face_x || 0) - (slot.x || 0);
       const dz = Math.max(0.6, Math.abs((slot.face_z || 0) - (slot.z || 0)) + 1.1);

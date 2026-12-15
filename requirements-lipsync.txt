@@ -1,0 +1,7 @@
+# Optional heavy ML dependencies for 3D presenter neural lip-sync (MuseTalk v1.5, MIT)
+# and optional local voice cloning. Not required for core Postroom API, social posts,
+# images, Glass Promo, Commercial 3D, or standard 2D/3D video generation.
+# Install with: pip install -r requirements-lipsync.txt
+torch>=2.2
+transformers>=4.40
+diffusers>=0.30

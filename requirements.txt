@@ -22,7 +22,6 @@ pytest>=8.0
 arabic-reshaper>=3.0
 python-bidi>=0.5
 psutil>=5.9
-# 3D presenter neural lip sync (MuseTalk v1.5, MIT). Weights: python scripts/download_lipsync_models.py
-torch>=2.2
-transformers>=4.40
-diffusers>=0.30
+# Optional heavy ML dependencies (3D presenter neural lip-sync / local voice cloning)
+# live in requirements-lipsync.txt so the core Windows Server install stays lightweight:
+#   pip install -r requirements-lipsync.txt
