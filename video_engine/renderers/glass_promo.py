@@ -73,6 +73,30 @@ DEFAULT_STEPS: tuple[GlassStep, ...] = (
     ),
 )
 
+ARABIC_STEPS: tuple[GlassStep, ...] = (
+    GlassStep(
+        num="01",
+        label="المحاسبة",
+        title="المحاسبة والتقارير المالية",
+        subtitle="دفاتر منظمة ووضوح وتقارير دورية موثوقة.",
+        bars=(0.38, 0.54, 0.68, 0.82),
+    ),
+    GlassStep(
+        num="02",
+        label="المراجعة",
+        title="المراجعة المستقلة والتأكيد",
+        subtitle="تحقق موضوعي يدعم الحوكمة والشفافية.",
+        bars=(0.45, 0.62, 0.74, 0.90),
+    ),
+    GlassStep(
+        num="03",
+        label="الاستشارات",
+        title="الاستشارات المالية الاستراتيجية",
+        subtitle="تخطيط مدروس لتحقيق نمو مؤسسي مستدام.",
+        bars=(0.42, 0.58, 0.79, 0.96),
+    ),
+)
+
 
 def _load_font(size: int, *, bold: bool = False) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
     candidates = [
@@ -234,12 +258,22 @@ def _draw_frosted_panel(
     canvas.alpha_composite(edge)
 
 
-def _draw_stepper(canvas: Image.Image, w: int, h: int, active_idx: int, progress: float) -> None:
+def _draw_stepper(
+    canvas: Image.Image,
+    w: int,
+    h: int,
+    active_idx: int,
+    progress: float,
+    *,
+    steps: tuple[GlassStep, ...] = DEFAULT_STEPS,
+) -> None:
     """Draw the horizontal numbered progress indicator: 01 — 02 — 03."""
     d = ImageDraw.Draw(canvas)
-    y = int(h * 0.115)
-    x_positions = [int(w * 0.30), int(w * 0.50), int(w * 0.70)]
-    r = max(18, int(h * 0.030))
+    portrait = h > w
+    ref = min(w, h)
+    y = int(h * (0.145 if portrait else 0.115))
+    x_positions = [int(w * (0.22 if portrait else 0.30)), int(w * 0.50), int(w * (0.78 if portrait else 0.70))]
+    r = max(18, int(ref * 0.030))
 
     # Background rail
     d.line([(x_positions[0], y), (x_positions[-1], y)], fill=(180, 220, 230, 75), width=3)
@@ -247,10 +281,10 @@ def _draw_stepper(canvas: Image.Image, w: int, h: int, active_idx: int, progress
     fill_x = int(x_positions[0] + (x_positions[-1] - x_positions[0]) * max(0.0, min(1.0, progress)))
     d.line([(x_positions[0], y), (fill_x, y)], fill=(*ACCENT_CYAN, 235), width=4)
 
-    font_num = _load_font(max(14, int(h * 0.025)), bold=True)
-    font_lbl = _load_font(max(12, int(h * 0.019)), bold=True)
+    font_num = _load_font(max(14, int(ref * 0.025)), bold=True)
+    font_lbl = _load_font(max(12, int(ref * (0.022 if portrait else 0.019))), bold=True)
 
-    for i, step in enumerate(DEFAULT_STEPS):
+    for i, step in enumerate(steps):
         cx = x_positions[i]
         is_active = i == active_idx
         is_done = i < active_idx
@@ -259,9 +293,10 @@ def _draw_stepper(canvas: Image.Image, w: int, h: int, active_idx: int, progress
         d.ellipse([cx - r, y - r, cx + r, y + r], fill=fill, outline=outline, width=2)
         tw = d.textlength(step.num, font=font_num)
         d.text((cx - tw / 2, y - int(r * 0.58)), step.num, font=font_num, fill=(*WHITE, 255))
-        lw = d.textlength(step.label, font=font_lbl)
+        lbl_txt = shape_text(step.label)
+        lw = d.textlength(lbl_txt, font=font_lbl)
         lbl_col = (*WHITE, 245) if is_active else (*MUTED_LIGHT, 165)
-        d.text((cx - lw / 2, y + r + 8), step.label, font=font_lbl, fill=lbl_col)
+        d.text((cx - lw / 2, y + r + 8), lbl_txt, font=font_lbl, fill=lbl_col)
 
 
 def _synthesize_ambient_music(out_wav: Path, duration_s: float, sample_rate: int = 24000) -> Path:
@@ -404,17 +439,20 @@ def render_glass_promo(
     kb_w, kb_h = int(w * 1.08), int(h * 1.08)
     base_kb = base_bg.resize((kb_w, kb_h), Image.Resampling.BICUBIC)
 
-    # Fonts
-    f_eyebrow = _load_font(max(14, int(h * 0.022)), bold=True)
-    f_hero = _load_font(max(30, int(h * 0.068)), bold=True)
-    f_sub = _load_font(max(18, int(h * 0.032)), bold=False)
-    f_card_num = _load_font(max(16, int(h * 0.026)), bold=True)
-    f_card_title = _load_font(max(24, int(h * 0.048)), bold=True)
-    f_card_body = _load_font(max(16, int(h * 0.028)), bold=False)
-    f_end_name = _load_font(max(24, int(h * 0.044)), bold=True)
-    f_end_tag = _load_font(max(18, int(h * 0.031)), bold=False)
-    f_end_url = _load_font(max(16, int(h * 0.026)), bold=True)
-    f_cap = _load_font(max(18, int(h * 0.030)), bold=True)
+    # Fonts scaled by min(w, h) so 16:9 stays identical while 9:16 portrait fits cleanly without clipping
+    ref = min(w, h)
+    portrait_mode = h > w
+    active_steps = ARABIC_STEPS if language == "ar" else DEFAULT_STEPS
+    f_eyebrow = _load_font(max(14, int(ref * 0.022)), bold=True)
+    f_hero = _load_font(max(30, int(ref * 0.068)), bold=True)
+    f_sub = _load_font(max(18, int(ref * 0.032)), bold=False)
+    f_card_num = _load_font(max(16, int(ref * 0.026)), bold=True)
+    f_card_title = _load_font(max(24, int(ref * 0.048)), bold=True)
+    f_card_body = _load_font(max(16, int(ref * 0.028)), bold=False)
+    f_end_name = _load_font(max(24, int(ref * 0.044)), bold=True)
+    f_end_tag = _load_font(max(18, int(ref * 0.031)), bold=False)
+    f_end_url = _load_font(max(16, int(ref * 0.026)), bold=True)
+    f_cap = _load_font(max(18, int(ref * 0.030)), bold=True)
 
     # Subtitle chunks (max ~7 words) for clean burned-in bottom captions
     chunks: list[tuple[float, float, str]] = []
@@ -487,42 +525,59 @@ def render_glass_promo(
                     local_dur = max(0.5, t_step3_end - t_step2_end)
 
                 step_prog = (t - t_open_end) / max(0.1, t_step3_end - t_open_end)
-                _draw_stepper(frame, w, h, idx, step_prog)
-                _paste_logo_badge(frame, logo_path, int(w * 0.11), int(h * 0.115), int(w * 0.14), int(h * 0.07))
+                _draw_stepper(frame, w, h, idx, step_prog, steps=active_steps)
+                if portrait_mode:
+                    _paste_logo_badge(frame, logo_path, w // 2, int(h * 0.062), int(w * 0.34), int(h * 0.055))
+                else:
+                    _paste_logo_badge(frame, logo_path, int(w * 0.11), int(h * 0.115), int(w * 0.14), int(h * 0.07))
 
-                step = DEFAULT_STEPS[idx]
+                step = active_steps[idx]
                 k_in = _ease_out_cubic(local_t / 0.45)
                 slide_x = int((1.0 - k_in) * 42)
-                card_box = (int(w * 0.09) + slide_x, int(h * 0.28), int(w * 0.62) + slide_x, int(h * 0.72))
+                if portrait_mode:
+                    card_box = (int(w * 0.08) + slide_x, int(h * 0.24), int(w * 0.92) + slide_x, int(h * 0.54))
+                else:
+                    card_box = (int(w * 0.09) + slide_x, int(h * 0.28), int(w * 0.62) + slide_x, int(h * 0.72))
                 _draw_frosted_panel(frame, card_box, radius=24, fill_alpha=72, blur_radius=16)
 
                 d = ImageDraw.Draw(frame)
                 is_ar_step = language == "ar" or has_arabic(step.title) or has_arabic(step.subtitle)
                 card_max_w = max(120.0, (card_box[2] - card_box[0]) - 82.0)
                 if is_ar_step:
-                    d.rounded_rectangle([card_box[2] - 36, card_box[1] + 34, card_box[2] - 28, card_box[1] + 150], radius=4, fill=(*ACCENT_CYAN, 255))
+                    d.rounded_rectangle([card_box[2] - 36, card_box[1] + 34, card_box[2] - 28, card_box[3] - 34], radius=4, fill=(*ACCENT_CYAN, 255))
                 else:
-                    d.rounded_rectangle([card_box[0] + 28, card_box[1] + 34, card_box[0] + 36, card_box[1] + 150], radius=4, fill=(*ACCENT_CYAN, 255))
+                    d.rounded_rectangle([card_box[0] + 28, card_box[1] + 34, card_box[0] + 36, card_box[3] - 34], radius=4, fill=(*ACCENT_CYAN, 255))
                 num_txt = shape_text(f"{step.num}  /  {step.label}")
                 nx = (card_box[2] - 54 - d.textlength(num_txt, font=f_card_num)) if is_ar_step else (card_box[0] + 54)
                 d.text((nx, card_box[1] + 34), num_txt, font=f_card_num, fill=(*ACCENT_CYAN, 255))
-                title_lines = wrap_text(d, step.title, f_card_title, card_max_w, max_lines=1)
-                if title_lines:
-                    tx = (card_box[2] - 54 - d.textlength(title_lines[0], font=f_card_title)) if is_ar_step else (card_box[0] + 54)
-                    d.text((tx, card_box[1] + 74), title_lines[0], font=f_card_title, fill=(*WHITE, 255))
-                sub_lines = wrap_text(d, step.subtitle, f_card_body, card_max_w, max_lines=2)
+                title_lines = wrap_text(d, step.title, f_card_title, card_max_w, max_lines=2 if portrait_mode else 1)
+                title_y = card_box[1] + 74
+                title_step = max(36, int(ref * (0.068 if is_ar_step else 0.060)))
+                for li, tln in enumerate(title_lines):
+                    tx = (card_box[2] - 54 - d.textlength(tln, font=f_card_title)) if is_ar_step else (card_box[0] + 54)
+                    d.text((tx, title_y + li * title_step), tln, font=f_card_title, fill=(*WHITE, 255))
+                sub_y = title_y + max(1, len(title_lines)) * title_step + (18 if is_ar_step else 14)
+                sub_lines = wrap_text(d, step.subtitle, f_card_body, card_max_w, max_lines=3 if portrait_mode else 2)
+                sub_step = max(24, int(ref * (0.044 if is_ar_step else 0.038)))
                 for li, ln in enumerate(sub_lines):
                     sx = (card_box[2] - 54 - d.textlength(ln, font=f_card_body)) if is_ar_step else (card_box[0] + 54)
-                    d.text((sx, card_box[1] + (142 if is_ar_step else 138) + li * max(24, int(h * 0.036))), ln, font=f_card_body, fill=(*MUTED_LIGHT, 240))
+                    d.text((sx, sub_y + li * sub_step), ln, font=f_card_body, fill=(*MUTED_LIGHT, 240))
 
-                # Right-side frosted translucent chart panel (animated bars)
-                chart_box = (int(w * 0.66), int(h * 0.30), int(w * 0.91), int(h * 0.70))
+                # Frosted translucent chart panel (stacked below card on 9:16 portrait, side-by-side on 16:9)
+                if portrait_mode:
+                    chart_box = (int(w * 0.14), int(h * 0.58), int(w * 0.86), int(h * 0.78))
+                else:
+                    chart_box = (int(w * 0.66), int(h * 0.30), int(w * 0.91), int(h * 0.70))
                 _draw_frosted_panel(frame, chart_box, radius=22, fill_alpha=54, blur_radius=14)
                 dc = ImageDraw.Draw(frame)
                 bar_anim = _smoothstep(min(1.0, local_t / max(0.8, local_dur * 0.55)))
-                bx_start = chart_box[0] + 36
-                bw = max(18, int((chart_box[2] - chart_box[0] - 120) / len(step.bars)))
-                gap = max(12, int(bw * 0.45))
+                pad_c = 36
+                n_bars = max(1, len(step.bars))
+                inner_cw = max(60, (chart_box[2] - chart_box[0]) - pad_c * 2)
+                gap = max(12, int(inner_cw * 0.06))
+                bw = max(16, int((inner_cw - gap * (n_bars - 1)) / n_bars))
+                total_bars_w = n_bars * bw + (n_bars - 1) * gap
+                bx_start = chart_box[0] + (chart_box[2] - chart_box[0] - total_bars_w) // 2
                 base_y = chart_box[3] - 42
                 max_bh = int((chart_box[3] - chart_box[1]) * 0.62)
                 for bi, frac in enumerate(step.bars):
