@@ -1056,9 +1056,12 @@ class VideoWorker:
 
         music: Path | None = None
         music_name = Path(str(settings.get("background_music") or "none")).name  # a bare file name only
-        if music_name and music_name != "none":
-            candidate = Path(__file__).resolve().parent.parent / "assets" / "music" / music_name
-            music = candidate if candidate.is_file() else None
+        if music_name and music_name.lower() != "none":
+            music_root = Path(__file__).resolve().parent.parent / "assets" / "music"
+            candidates = [music_root / music_name]
+            if not Path(music_name).suffix:
+                candidates.extend(music_root / f"{music_name}{ext}" for ext in (".wav", ".mp3", ".m4a"))
+            music = next((c for c in candidates if c.is_file()), None)
         dest_key, dest_path = self.storage.asset_path(job_id, "output.mp4")
         job_dir = self.storage.job_dir(job_id)
         try:

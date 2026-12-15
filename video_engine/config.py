@@ -20,7 +20,7 @@ SCENES_DIR = ASSETS / "scenes"
 MUSIC_FILE = ASSETS / "music" / "corporate.wav"
 ENV_FILE = ROOT / ".env"
 
-STYLES = ("realistic", "glass_promo", "2d", "3d")
+STYLES = ("realistic", "glass_promo", "commercial_3d", "2d", "3d")
 ASPECTS = ("9:16", "16:9", "1:1")
 LANGUAGES = ("en", "ar")
 CHARACTERS = ("male", "female")

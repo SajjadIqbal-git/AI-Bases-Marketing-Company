@@ -71,7 +71,15 @@ _VOICEOVER_RE = re.compile(
     r"(?:^|\n)\s*VOICEOVER\s*:\s*(.+?)(?=\n\s*(?:TAGLINE|SCENE\s+\d+|DURATION|STYLE|MUSIC|SUBTITLES|ASPECT|RESOLUTION)\s*:|\Z)",
     re.IGNORECASE | re.DOTALL,
 )
+_VOICEOVER_INLINE_RE = re.compile(
+    r"\bVOICEOVER\s*:\s*(?:\"([^\"]+)\"|'([^']+)'|(.+?))(?=\s+(?:TAGLINE|SCENE\s+\d+|DURATION|STYLE|MUSIC|SUBTITLES|ASPECT|RESOLUTION)\s*:|\n|\Z)",
+    re.IGNORECASE,
+)
 _TAGLINE_RE = re.compile(r"(?:^|\n)\s*TAGLINE\s*:\s*([^\n]+)", re.IGNORECASE)
+_TAGLINE_INLINE_RE = re.compile(
+    r"\bTAGLINE\s*:\s*(?:\"([^\"]+)\"|'([^']+)'|([^\n]+?))(?=\s+(?:VOICEOVER|SCENE\s+\d+|DURATION|STYLE|MUSIC|SUBTITLES|ASPECT|RESOLUTION)\s*:|\n|\Z)",
+    re.IGNORECASE,
+)
 _DURATION_LABEL_RE = re.compile(r"(?:^|\n)\s*DURATION\s*:\s*(\d{1,3})\s*(?:s|sec|secs|second|seconds)?", re.IGNORECASE)
 _DURATION_PROSE_RE = re.compile(r"\b(\d{1,3})[- ]?(?:second|seconds|sec|secs)\b", re.IGNORECASE)
 _SCENE_RE = re.compile(
@@ -88,19 +96,32 @@ def extract_negative_constraints(text: str) -> list[str]:
 
 def extract_locked_voiceover(text: str) -> tuple[str, bool]:
     """Return (exact_voiceover, is_locked). Never paraphrases or trims inner sentences."""
-    m = _VOICEOVER_RE.search(text or "")
-    if not m:
-        return "", False
-    exact = m.group(1).strip().strip('"').strip("'")
-    return exact, bool(exact)
+    src = text or ""
+    m = _VOICEOVER_RE.search(src)
+    if m:
+        val = m.group(1).strip().strip('"').strip("'")
+        # If inline TAGLINE: appeared on the same line as a start-of-line VOICEOVER:, stop before it
+        val = re.split(r"\s+TAGLINE\s*:", val, maxsplit=1, flags=re.IGNORECASE)[0].strip().strip('"').strip("'")
+        return val, bool(val)
+    mi = _VOICEOVER_INLINE_RE.search(src)
+    if mi:
+        val = (mi.group(1) or mi.group(2) or mi.group(3) or "").strip().strip('"').strip("'")
+        return val, bool(val)
+    return "", False
 
 
 def extract_locked_tagline(text: str) -> tuple[str, bool]:
-    m = _TAGLINE_RE.search(text or "")
-    if not m:
-        return "", False
-    exact = m.group(1).strip().strip('"').strip("'")
-    return exact, bool(exact)
+    src = text or ""
+    m = _TAGLINE_RE.search(src)
+    if m:
+        val = m.group(1).strip().strip('"').strip("'")
+        val = re.split(r"\s+VOICEOVER\s*:", val, maxsplit=1, flags=re.IGNORECASE)[0].strip().strip('"').strip("'")
+        return val, bool(val)
+    mi = _TAGLINE_INLINE_RE.search(src)
+    if mi:
+        val = (mi.group(1) or mi.group(2) or mi.group(3) or "").strip().strip('"').strip("'")
+        return val, bool(val)
+    return "", False
 
 
 def extract_scenes(text: str) -> list[dict[str, Any]]:
@@ -228,10 +249,15 @@ def extract_video_requirements(
         ))
 
     # Priority: explicit prompt mandatory instruction > UI selection > brand default.
-    effective_mode = prompt_mode or ui_video_mode
-    effective_anim = prompt_anim if prompt_mode == "animated" and prompt_anim else (
-        ui_animation_style if effective_mode == "animated" else ""
-    )
+    # Keep explicit UI commercial_3d selection when the brief merely describes "3D animated" content.
+    if ui_video_mode == "commercial_3d" and prompt_mode in ("animated", "3d", None):
+        effective_mode = "commercial_3d"
+        effective_anim = ""
+    else:
+        effective_mode = prompt_mode or ui_video_mode
+        effective_anim = prompt_anim if prompt_mode == "animated" and prompt_anim else (
+            ui_animation_style if effective_mode == "animated" else ""
+        )
     effective_dur = prompt_dur if prompt_dur is not None else int(ui_duration)
     effective_aspect = prompt_aspect or ui_aspect_ratio
 

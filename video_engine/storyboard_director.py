@@ -8,10 +8,15 @@ strict tenant-isolated branding.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import asdict, dataclass, field
+from pathlib import Path
 from typing import Any
 
 from video_engine.scene_director import cast_characters_for_scene, detect_culture, select_environment
+
+logger = logging.getLogger("postroom.video_engine.storyboard_director")
+_REPO_ROOT = Path(__file__).resolve().parent.parent
 
 CAMERA_MOVES = ("establishing_push_in", "medium_track_right", "close_focus_orbit", "wide_pull_back")
 TRANSITIONS = ("fade_in", "crossfade_smooth", "slide_glass", "crossfade_to_endcard")
@@ -93,13 +98,80 @@ def _hex_to_rgb(value: str, fallback: tuple[int, int, int]) -> tuple[int, int, i
     return fallback
 
 
-def resolve_brand_palette(company: dict[str, Any] | None) -> BrandPalette:
+def _sanitize_website(raw: str) -> str:
+    """Return a clean, display-safe website host/path, or '' if missing or an email address."""
+    s = (raw or "").strip()
+    if not s:
+        return ""
+    s = s.removeprefix("https://").removeprefix("http://").strip().strip("/")
+    # Reject email addresses (including malformed 'https://user@domain' values), spaces, or invalid hosts.
+    if not s or "@" in s or any(ch.isspace() for ch in s):
+        return ""
+    host = s.split("/", 1)[0].split(":", 1)[0]
+    if "." not in host or host.startswith(".") or host.endswith("."):
+        return ""
+    return s
+
+
+def _trim_words(text: str, max_chars: int) -> str:
+    """Shorten text on a word boundary without cutting words in half."""
+    clean = " ".join((text or "").split())
+    if len(clean) <= max_chars:
+        return clean
+    cut = clean[:max_chars].rsplit(" ", 1)[0].rstrip(" ,;:-")
+    return f"{cut}…" if cut else clean[:max_chars]
+
+
+def _resolve_existing_logo(raw_path: str) -> str:
+    s = (raw_path or "").strip()
+    if not s:
+        return ""
+    p = Path(s)
+    if p.is_file():
+        return str(p.resolve())
+    if not p.is_absolute():
+        candidate = (_REPO_ROOT / p).resolve()
+        try:
+            if candidate.is_relative_to(_REPO_ROOT) and candidate.is_file():
+                return str(candidate)
+        except (ValueError, OSError):
+            return ""
+    return ""
+
+
+def _lookup_company_logo_asset(company_id: Any) -> str:
+    """Fetch active tenant logo from company_brand_assets. Strictly tenant-scoped; never falls back."""
+    if company_id is None or str(company_id).strip() == "":
+        return ""
+    try:
+        cid = int(company_id)
+    except (TypeError, ValueError):
+        return ""
+    try:
+        import db
+
+        asset = db.get_active_brand_asset(cid, "logo")
+        if not asset or int(asset.get("company_id", -1)) != cid:
+            return ""
+        return _resolve_existing_logo(str(asset.get("storage_key") or ""))
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Could not resolve active logo asset for company_id=%s: %s", company_id, exc)
+        return ""
+
+
+def resolve_brand_palette(
+    company: dict[str, Any] | None,
+    *,
+    locked_tagline: str = "",
+) -> BrandPalette:
     """Resolve brand palette strictly from the supplied company dict (zero cross-tenant defaults)."""
     c = company or {}
     name = str(c.get("company_name") or "Your Brand").strip()
-    website = str(c.get("website") or "").replace("https://", "").replace("http://", "").strip("/")
-    tagline = str(c.get("tagline") or "Excellence You Can Trust.").strip()
-    logo_path = str(c.get("logo_path") or "").strip()
+    website = _sanitize_website(str(c.get("website") or ""))
+    tagline = (locked_tagline or "").strip() or str(c.get("tagline") or "").strip() or "Excellence You Can Trust."
+    logo_path = _resolve_existing_logo(str(c.get("logo_path") or ""))
+    if not logo_path:
+        logo_path = _lookup_company_logo_asset(c.get("id"))
 
     primary = _hex_to_rgb(str(c.get("primary_color") or ""), (11, 56, 66))
     secondary = _hex_to_rgb(str(c.get("secondary_color") or ""), (16, 38, 62))
@@ -130,10 +202,12 @@ def build_commercial_storyboard(
     duration: float = 12.0,
     language: str | None = None,
     objective: str = "brand_awareness",
+    locked_voiceover: str = "",
+    locked_tagline: str = "",
 ) -> CommercialStoryboard:
     """Create a complete 4-beat narrative commercial storyboard."""
     c = company or {}
-    palette = resolve_brand_palette(c)
+    palette = resolve_brand_palette(c, locked_tagline=locked_tagline)
     combined = f"{c.get('company_name') or ''} {c.get('what_they_do') or ''} {c.get('industry') or ''} {brief}"
     culture = detect_culture(combined)
     env = select_environment(combined, culture=culture)
@@ -156,10 +230,11 @@ def build_commercial_storyboard(
             ("cta", "CTA", palette.company_name, palette.tagline, palette.tagline),
         ]
     else:
-        short_svc = services.split(".")[0][:64]
+        short_svc = _trim_words(services.split(".")[0], 64)
+        short_aud = _trim_words(audience, 48).rstrip(".")
         beat_specs = [
             ("hook", "01", palette.company_name, short_svc, f"{palette.company_name}."),
-            ("context", "02", "Built for Precision", f"Trusted support for {audience[:48]}.", "Clarity drives confident decisions."),
+            ("context", "02", "Built for Precision", f"Trusted support for {short_aud}.", "Clarity drives confident decisions."),
             ("solution", "03", "Core Capabilities", short_svc, "Structured execution built for growth."),
             ("cta", "CTA", palette.company_name, palette.tagline, palette.tagline),
         ]
@@ -192,7 +267,8 @@ def build_commercial_storyboard(
         ))
         cursor = end
 
-    full_script = " ".join(b.narration for b in beats if b.narration.strip())
+    locked_vo = (locked_voiceover or "").strip()
+    full_script = locked_vo if locked_vo else " ".join(b.narration for b in beats if b.narration.strip())
     return CommercialStoryboard(
         company_name=palette.company_name,
         industry=industry,

@@ -599,6 +599,8 @@ def free_engine_style(video_mode: str, generation_mode: str, animation_style: st
         return "3d"
     if video_mode == "glass_promo" or generation_mode == "glass_promo":
         return "glass_promo"
+    if video_mode == "commercial_3d" or generation_mode == "commercial_3d":
+        return "commercial_3d"
     if video_mode == "animated" or generation_mode == "animated":
         if animation_style == "anim_realistic":
             raise HTTPException(

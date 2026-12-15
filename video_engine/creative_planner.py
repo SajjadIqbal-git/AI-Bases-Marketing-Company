@@ -52,6 +52,8 @@ def resolve_effective_engine_style(video_mode: str, animation_style: str = "") -
     anim = (animation_style or "").strip().lower()
     if mode == "glass_promo":
         return "glass_promo"
+    if mode == "commercial_3d":
+        return "commercial_3d"
     if mode == "realistic":
         return "realistic"
     if mode == "3d":
@@ -177,7 +179,7 @@ def _renderer_capability_check(video_mode: str, animation_style: str) -> Validat
     fal_key = bool(os.getenv("FAL_KEY", "").strip())
     mode = (video_mode or "").lower()
 
-    if mode in ("glass_promo", "2d") or (mode == "animated" and animation_style == "anim_2d"):
+    if mode in ("glass_promo", "commercial_3d", "2d") or (mode == "animated" and animation_style == "anim_2d"):
         return ValidationCheck(
             "renderer_capability",
             "PASS",

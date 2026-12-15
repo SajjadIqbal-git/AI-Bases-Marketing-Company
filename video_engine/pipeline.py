@@ -118,6 +118,59 @@ def render_scene_video(
     style = (style or "realistic").lower()
     if style not in STYLES:
         raise FreeVideoError(f"Unknown style {style!r}: use {', '.join(STYLES)}.")
+    if style == "commercial_3d":
+        from video_engine.production_engine import produce_commercial_video
+        from video_engine.qc_engine import extract_thumbnail, run_quality_control
+        from video_engine.requirements_engine import extract_video_requirements
+
+        w, h = frame_size(aspect_ratio)
+        p3 = produce_commercial_video(
+            company=company or {},
+            brief=brief,
+            output_path=output_path,
+            work_dir=work_dir,
+            duration=float(seconds),
+            width=w,
+            height=h,
+            fps=24,
+            language=language,
+            voice_gender=voice_gender,
+            locked_voiceover=locked_voiceover,
+            locked_tagline=locked_tagline,
+            music=music,
+        )
+        thumb = output_path.with_name(f"{output_path.stem}_thumb.png")
+        try:
+            extract_thumbnail(output_path, thumb, at_seconds=min(4.5, max(0.5, float(seconds) * 0.38)))
+        except Exception:  # noqa: BLE001
+            thumb = None
+        req = extract_video_requirements(
+            brief,
+            company=company,
+            ui_video_mode="commercial_3d",
+            ui_animation_style="",
+            ui_duration=int(round(seconds)),
+            ui_aspect_ratio=aspect_ratio,
+        )
+        qc = run_quality_control(
+            output_path,
+            req,
+            actual_style="commercial_3d",
+            srt_path=p3.get("srt_path"),
+            ass_path=p3.get("ass_path"),
+            thumbnail_path=thumb if thumb and thumb.is_file() else None,
+        )
+        return FreeVideoResult(
+            output_path,
+            float(p3["voice_seconds"]),
+            str(p3.get("script") or brief),
+            "",
+            ["commercial_3d"],
+            style="commercial_3d",
+            thumbnail_path=thumb if thumb and thumb.is_file() else None,
+            qc_report=qc,
+            production_plan_used=production_plan is not None,
+        )
     if style == "glass_promo":
         from video_engine.qc_engine import extract_thumbnail, run_quality_control
         from video_engine.renderers.glass_promo import render_glass_promo

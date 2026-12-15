@@ -1314,7 +1314,9 @@ export default function VideoWorkspace({
         : "3D Animated Video"
       : activeJob.generation_mode === "glass_promo"
         ? "Glass Promo"
-        : activeJob.generation_mode === "talking_avatar"
+        : activeJob.generation_mode === "commercial_3d"
+          ? "Commercial 3D"
+          : activeJob.generation_mode === "talking_avatar"
           ? "Talking Presenter"
           : "Realistic AI Video"
     : "";
@@ -1682,6 +1684,38 @@ export default function VideoWorkspace({
                 </strong>
                 <span className={HINT_CLS}>
                   Dark-teal frosted glassmorphism cards with 01–02–03 stepper, logo end card, voiceover and subtitles. Free.
+                </span>
+              </button>
+
+              <button
+                type="button"
+                id="styleCardCommercial3D"
+                className={styleCardClass(selectedStyle === "commercial_3d", false)}
+                aria-pressed={selectedStyle === "commercial_3d"}
+                onClick={() => handleSelectStyle("commercial_3d")}
+              >
+                <UiIcon
+                  name="animated"
+                  size={22}
+                  className={styleIconBox(selectedStyle === "commercial_3d")}
+                />
+                <span
+                  aria-hidden="true"
+                  className={`absolute top-3.5 right-3.5 w-4 h-4 rounded-full bg-surface ${
+                    selectedStyle === "commercial_3d"
+                      ? "border-[5px] border-accent-strong"
+                      : "border-[1.5px] border-line-strong"
+                  }`}
+                />
+                <strong
+                  className={`pr-5 text-[0.9375rem] ${
+                    selectedStyle === "commercial_3d" ? "text-brand-text" : ""
+                  }`}
+                >
+                  Commercial 3D
+                </strong>
+                <span className={HINT_CLS}>
+                  4-beat storyboard with 3D scenes, glassmorphism KPI cards, brand end card, voiceover and subtitles. Free.
                 </span>
               </button>
             </div>

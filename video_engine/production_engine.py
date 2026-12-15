@@ -10,6 +10,7 @@ Fuses:
 from __future__ import annotations
 
 import json
+import logging
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -31,8 +32,70 @@ from video_engine.storyboard_director import CommercialStoryboard, build_commerc
 from video_engine.timeline import word_timings, write_ass, write_srt
 
 
+logger = logging.getLogger("postroom.video_engine.production_engine")
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+_ALLOWED_AUDIO_EXTS = {".wav", ".mp3", ".m4a", ".aac", ".ogg", ".flac"}
+
+
 def _hex(rgb: tuple[int, int, int]) -> str:
     return "#%02x%02x%02x" % rgb
+
+
+def _wrap_text(
+    draw: ImageDraw.ImageDraw,
+    text: str,
+    font: Any,
+    max_width: float,
+    max_lines: int = 2,
+) -> list[str]:
+    """Word-wrap text to fit within max_width and max_lines without mid-word truncation."""
+    words = " ".join((text or "").split()).split(" ")
+    if not words or words == [""]:
+        return []
+    lines: list[str] = []
+    cur = ""
+    for i, w in enumerate(words):
+        cand = f"{cur} {w}".strip()
+        if not cur or draw.textlength(cand, font=font) <= max_width:
+            cur = cand
+            continue
+        lines.append(cur)
+        if len(lines) >= max_lines:
+            # Ellipsize cleanly on the last allowed line
+            last = lines[-1]
+            while last and draw.textlength(f"{last}…", font=font) > max_width:
+                last = last.rsplit(" ", 1)[0] if " " in last else last[:-1]
+            lines[-1] = f"{last}…" if last else f"{w[:3]}…"
+            return lines
+        cur = w
+    if cur:
+        lines.append(cur)
+    return lines[:max_lines]
+
+
+def _resolve_music_track(
+    music: Path | None,
+    work_dir: Path,
+    duration_s: float,
+    allowed_roots: tuple[Path, ...],
+) -> tuple[Path, str]:
+    """Validate and select a custom music file within allowed roots, or fall back to ambient synthesis."""
+    if music is not None:
+        try:
+            candidate = Path(music).resolve()
+            ext_ok = candidate.suffix.lower() in _ALLOWED_AUDIO_EXTS
+            in_allowed_root = any(candidate.is_relative_to(root.resolve()) for root in allowed_roots)
+            if ext_ok and in_allowed_root and candidate.is_file() and candidate.stat().st_size > 0:
+                return candidate, "custom"
+            logger.warning(
+                "Custom music rejected (ext_ok=%s, in_allowed_root=%s, exists=%s); falling back to ambient.",
+                ext_ok, in_allowed_root, candidate.is_file(),
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Custom music validation failed (%s); falling back to ambient.", exc)
+    music_wav = work_dir / "ambient_music.wav"
+    _synthesize_ambient_music(music_wav, duration_s)
+    return music_wav, "ambient_fallback"
 
 
 def produce_commercial_video(
@@ -47,12 +110,20 @@ def produce_commercial_video(
     fps: int = 24,
     language: str = "en",
     voice_gender: str = "male",
+    locked_voiceover: str = "",
+    locked_tagline: str = "",
+    music: Path | None = None,
 ) -> dict[str, Any]:
     """Produce a complete branded 3D + Glassmorphism commercial MP4 + SRT + ASS + storyboard JSON."""
     from video.composer import ffmpeg_bin
 
     sb: CommercialStoryboard = build_commercial_storyboard(
-        company, brief, duration=duration, language=language
+        company,
+        brief,
+        duration=duration,
+        language=language,
+        locked_voiceover=locked_voiceover,
+        locked_tagline=locked_tagline,
     )
     work = work_dir or output_path.with_suffix("")
     work.mkdir(parents=True, exist_ok=True)
@@ -71,9 +142,9 @@ def produce_commercial_video(
     write_srt(words, srt_path)
     write_ass(words, ass_path, width=width, height=height, language=sb.language, accent=sb.palette.accent)
 
-    # 2. Ducked ambient corporate music
-    music_wav = work / "ambient_music.wav"
-    _synthesize_ambient_music(music_wav, sb.duration)
+    # 2. Custom background music (validated) or ducked ambient corporate music fallback
+    allowed_roots = (_REPO_ROOT / "assets" / "music", work, output_path.parent)
+    music_wav, music_source = _resolve_music_track(music, work, sb.duration, allowed_roots)
 
     # 3. Three.js PBR 3D renderer configured directly from storyboard beats
     scenes_cfg = [
@@ -171,8 +242,13 @@ def produce_commercial_video(
                 draw_glass_panel(base, card, tint_rgb=sb.palette.primary, fill_alpha=110, radius=18)
                 d = ImageDraw.Draw(base)
                 d.rounded_rectangle([card[0] + 18, card[1] + 20, card[0] + 24, card[3] - 20], radius=3, fill=(*sb.palette.accent, 255))
-                d.text((card[0] + 36, card[1] + 20), beat.headline[:34], font=f_title, fill=(255, 255, 255, 255))
-                d.text((card[0] + 36, card[1] + 68), beat.subtext[:50], font=f_sub, fill=(215, 234, 242, 240))
+                text_max_w = max(80.0, (card[2] - card[0]) - 54.0)
+                hl_lines = _wrap_text(d, beat.headline, f_title, text_max_w, max_lines=1)
+                if hl_lines:
+                    d.text((card[0] + 36, card[1] + 18), hl_lines[0], font=f_title, fill=(255, 255, 255, 255))
+                sub_lines = _wrap_text(d, beat.subtext, f_sub, text_max_w, max_lines=2)
+                for li, ln in enumerate(sub_lines):
+                    d.text((card[0] + 36, card[1] + 62 + li * max(20, int(height * 0.030))), ln, font=f_sub, fill=(215, 234, 242, 240))
 
                 # Right-side floating animated KPI chart card on context/solution beats
                 if beat.beat_type in ("context", "solution"):
@@ -196,12 +272,13 @@ def produce_commercial_video(
     finally:
         renderer.close()
 
-    # 4. Mix voiceover + ducked corporate ambient music, exact target duration
+    # 4. Mix voiceover + ducked background music (looping custom tracks if shorter), exact target duration
+    music_inputs = ["-stream_loop", "-1", "-i", str(music_wav)] if music_source == "custom" else ["-i", str(music_wav)]
     mix_cmd = [
         ffmpeg_bin(), "-y",
         "-i", str(silent_mp4),
         "-i", str(voice_wav),
-        "-i", str(music_wav),
+        *music_inputs,
         "-filter_complex",
         (
             f"[1:a]apad=whole_dur={sb.duration:.2f},atrim=0:{sb.duration:.2f},asetpts=PTS-STARTPTS[vo];"
@@ -231,5 +308,10 @@ def produce_commercial_video(
         "voice_seconds": round(voice_seconds, 2),
         "environment": sb.beats[0].environment,
         "culture": sb.culture,
+        "script": sb.full_script,
+        "tagline": sb.palette.tagline,
+        "logo_path": sb.palette.logo_path,
+        "music_source": music_source,
+        "music_path": str(music_wav),
         "size_mb": round(output_path.stat().st_size / (1024 * 1024), 2),
     }
