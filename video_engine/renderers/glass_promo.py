@@ -24,6 +24,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 from video_engine.config import frame_size
+from video_engine.motion_graphics import has_arabic, shape_text, wrap_text
 from video_engine.timeline import word_timings, write_ass, write_srt
 from video_engine.ai_clients import synthesize_voice
 
@@ -496,11 +497,23 @@ def render_glass_promo(
                 _draw_frosted_panel(frame, card_box, radius=24, fill_alpha=72, blur_radius=16)
 
                 d = ImageDraw.Draw(frame)
-                # Active cyan accent bar
-                d.rounded_rectangle([card_box[0] + 28, card_box[1] + 34, card_box[0] + 36, card_box[1] + 150], radius=4, fill=(*ACCENT_CYAN, 255))
-                d.text((card_box[0] + 54, card_box[1] + 34), f"{step.num}  /  {step.label}", font=f_card_num, fill=(*ACCENT_CYAN, 255))
-                d.text((card_box[0] + 54, card_box[1] + 74), step.title, font=f_card_title, fill=(*WHITE, 255))
-                d.text((card_box[0] + 54, card_box[1] + 138), step.subtitle, font=f_card_body, fill=(*MUTED_LIGHT, 240))
+                is_ar_step = language == "ar" or has_arabic(step.title) or has_arabic(step.subtitle)
+                card_max_w = max(120.0, (card_box[2] - card_box[0]) - 82.0)
+                if is_ar_step:
+                    d.rounded_rectangle([card_box[2] - 36, card_box[1] + 34, card_box[2] - 28, card_box[1] + 150], radius=4, fill=(*ACCENT_CYAN, 255))
+                else:
+                    d.rounded_rectangle([card_box[0] + 28, card_box[1] + 34, card_box[0] + 36, card_box[1] + 150], radius=4, fill=(*ACCENT_CYAN, 255))
+                num_txt = shape_text(f"{step.num}  /  {step.label}")
+                nx = (card_box[2] - 54 - d.textlength(num_txt, font=f_card_num)) if is_ar_step else (card_box[0] + 54)
+                d.text((nx, card_box[1] + 34), num_txt, font=f_card_num, fill=(*ACCENT_CYAN, 255))
+                title_lines = wrap_text(d, step.title, f_card_title, card_max_w, max_lines=1)
+                if title_lines:
+                    tx = (card_box[2] - 54 - d.textlength(title_lines[0], font=f_card_title)) if is_ar_step else (card_box[0] + 54)
+                    d.text((tx, card_box[1] + 74), title_lines[0], font=f_card_title, fill=(*WHITE, 255))
+                sub_lines = wrap_text(d, step.subtitle, f_card_body, card_max_w, max_lines=2)
+                for li, ln in enumerate(sub_lines):
+                    sx = (card_box[2] - 54 - d.textlength(ln, font=f_card_body)) if is_ar_step else (card_box[0] + 54)
+                    d.text((sx, card_box[1] + (142 if is_ar_step else 138) + li * max(24, int(h * 0.036))), ln, font=f_card_body, fill=(*MUTED_LIGHT, 240))
 
                 # Right-side frosted translucent chart panel (animated bars)
                 chart_box = (int(w * 0.66), int(h * 0.30), int(w * 0.91), int(h * 0.70))
@@ -519,34 +532,58 @@ def render_glass_promo(
                     dc.rounded_rectangle([x0, base_y - bh, x0 + bw, base_y], radius=8, fill=col)
 
             else:
-                # Closing brand reveal end card (dark-teal + real logo + approved tagline)
+                # Closing brand reveal end card (responsive wrapping + Arabic RTL shaping + validated website pill)
                 local_t = t - t_step3_end
                 k = _ease_out_cubic(local_t / 0.55)
                 fade = Image.new("RGBA", (w, h), (*TEAL_DEEP, int(195 * k)))
                 frame = Image.alpha_composite(frame, fade)
-                end_box = (int(w * 0.20), int(h * 0.18), int(w * 0.80), int(h * 0.78))
+                portrait = h > w
+                square = abs(w - h) < min(w, h) * 0.15
+                if portrait:
+                    end_box = (int(w * 0.08), int(h * 0.22), int(w * 0.92), int(h * 0.78))
+                elif square:
+                    end_box = (int(w * 0.10), int(h * 0.18), int(w * 0.90), int(h * 0.78))
+                else:
+                    end_box = (int(w * 0.20), int(h * 0.18), int(w * 0.80), int(h * 0.78))
                 _draw_frosted_panel(frame, end_box, radius=30, fill_alpha=64, blur_radius=18, border_alpha=155)
-                _paste_logo_badge(frame, logo_path, w // 2, int(h * 0.36), int(w * 0.34), int(h * 0.16))
+                box_w = end_box[2] - end_box[0]
+                inner_max_w = max(140.0, box_w - 64.0)
+                _paste_logo_badge(frame, logo_path, w // 2, int(end_box[1] + (end_box[3] - end_box[1]) * 0.29), int(box_w * 0.56), int((end_box[3] - end_box[1]) * 0.24))
                 d = ImageDraw.Draw(frame)
-                nw = d.textlength(company_name, font=f_end_name)
-                d.text((w / 2 - nw / 2, int(h * 0.50)), company_name, font=f_end_name, fill=(*WHITE, 255))
-                tw = d.textlength(tagline, font=f_end_tag)
-                d.text((w / 2 - tw / 2, int(h * 0.57)), tagline, font=f_end_tag, fill=(*MUTED_LIGHT, 240))
+                y_cur = int(end_box[1] + (end_box[3] - end_box[1]) * 0.50)
+                for ln in wrap_text(d, company_name, f_end_name, inner_max_w, max_lines=2):
+                    nw = d.textlength(ln, font=f_end_name)
+                    d.text((w / 2 - nw / 2, y_cur), ln, font=f_end_name, fill=(*WHITE, 255))
+                    y_cur += max(40, int(min(w, h) * 0.088))
+                y_cur += max(12, int(min(w, h) * 0.022))
+                for ln in wrap_text(d, tagline, f_end_tag, inner_max_w, max_lines=3):
+                    tw = d.textlength(ln, font=f_end_tag)
+                    d.text((w / 2 - tw / 2, y_cur), ln, font=f_end_tag, fill=(*MUTED_LIGHT, 240))
+                    y_cur += max(38, int(min(w, h) * 0.068))
                 if website:
-                    uw = d.textlength(website, font=f_end_url)
+                    site_txt = shape_text(website)
+                    uw = d.textlength(site_txt, font=f_end_url)
                     pill_x0, pill_x1 = int(w / 2 - uw / 2 - 28), int(w / 2 + uw / 2 + 28)
-                    d.rounded_rectangle([pill_x0, int(h * 0.64), pill_x1, int(h * 0.705)], radius=22, fill=(*ACCENT_CYAN, 235))
-                    d.text((w / 2 - uw / 2, int(h * 0.652)), website, font=f_end_url, fill=(*TEAL_DEEP, 255))
+                    pill_y0 = min(end_box[3] - int(h * 0.07), y_cur + int(min(w, h) * 0.025))
+                    pill_y1 = pill_y0 + max(36, int(h * 0.055))
+                    d.rounded_rectangle([pill_x0, pill_y0, pill_x1, pill_y1], radius=22, fill=(*ACCENT_CYAN, 235))
+                    d.text((w / 2 - uw / 2, pill_y0 + int((pill_y1 - pill_y0) * 0.20)), site_txt, font=f_end_url, fill=(*TEAL_DEEP, 255))
 
-            # Clean bottom safe-zone caption bar
+            # Clean bottom safe-zone caption bar (Arabic-shaped and wrapped safely inside frame width)
             active_cap = next((txt for s, e, txt in chunks if s <= t <= e), "")
             if active_cap:
                 dc = ImageDraw.Draw(frame)
-                cw_txt = dc.textlength(active_cap, font=f_cap)
+                max_cap_w = w * 0.86
+                shaped_cap = shape_text(active_cap)
+                cw_txt = dc.textlength(shaped_cap, font=f_cap)
+                if cw_txt > max_cap_w:
+                    cap_lines = wrap_text(dc, active_cap, f_cap, max_cap_w, max_lines=2)
+                    shaped_cap = cap_lines[0] if cap_lines else shaped_cap
+                    cw_txt = dc.textlength(shaped_cap, font=f_cap)
                 px0, px1 = int(w / 2 - cw_txt / 2 - 24), int(w / 2 + cw_txt / 2 + 24)
                 py0, py1 = int(h * 0.84), int(h * 0.915)
                 dc.rounded_rectangle([px0, py0, px1, py1], radius=14, fill=(4, 22, 28, 200))
-                dc.text((w / 2 - cw_txt / 2, py0 + int((py1 - py0) * 0.20)), active_cap, font=f_cap, fill=(*WHITE, 255))
+                dc.text((w / 2 - cw_txt / 2, py0 + int((py1 - py0) * 0.20)), shaped_cap, font=f_cap, fill=(*WHITE, 255))
 
             proc.stdin.write(frame.convert("RGB").tobytes())
         proc.stdin.close()

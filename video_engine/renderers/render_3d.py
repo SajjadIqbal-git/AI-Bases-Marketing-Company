@@ -238,10 +238,25 @@ class ThreeRenderer:
         except Exception:  # noqa: BLE001
             pass
         self.ws = None
-        if getattr(self, "proc", None) is not None and self.proc.poll() is None:
-            self.proc.kill()
+        proc = getattr(self, "proc", None)
+        if proc is not None and proc.poll() is None:
+            if os.name == "nt":
+                try:
+                    subprocess.run(
+                        ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=10,
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+            if proc.poll() is None:
+                try:
+                    proc.kill()
+                except Exception:  # noqa: BLE001
+                    pass
             try:
-                self.proc.wait(timeout=10)
+                proc.wait(timeout=10)
             except Exception:  # noqa: BLE001
                 pass
         self.proc = None

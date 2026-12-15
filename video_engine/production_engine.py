@@ -279,13 +279,15 @@ def produce_commercial_video(
         "-movflags", "+faststart",
         str(output_path),
     ]
-    res = subprocess.run(mix_cmd, capture_output=True, text=True, timeout=120)
-    if res.returncode != 0:
-        raise RuntimeError(f"FFmpeg audio mix failed: {res.stderr[-300:]}")
     try:
-        silent_mp4.unlink(missing_ok=True)
-    except OSError:
-        pass
+        res = subprocess.run(mix_cmd, capture_output=True, text=True, timeout=120)
+        if res.returncode != 0:
+            raise RuntimeError(f"FFmpeg audio mix failed: {res.stderr[-300:]}")
+    finally:
+        try:
+            silent_mp4.unlink(missing_ok=True)
+        except OSError:
+            pass
 
     return {
         "output_path": str(output_path),
