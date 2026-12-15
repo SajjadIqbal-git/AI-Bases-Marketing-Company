@@ -1010,8 +1010,10 @@ class VideoWorker:
 
         The engine writes the finished MP4 itself (voice, word-by-word captions, music), so the composer's
         post-processing is skipped. A retry resumes from the plan and voice saved in the job folder."""
+        import json
         from pathlib import Path
 
+        from video_engine.creative_planner import build_production_plan, resolve_effective_engine_style
         from video_engine.errors import FreeVideoError
         from video_engine.pipeline import render_scene_video
 
@@ -1022,10 +1024,36 @@ class VideoWorker:
             return jobs.finalize_lost_claim(job_id)
         _is_cancelled = self._cancel_checker(job_id, min_interval=0.0)
         company = db.get_company(company_id)
-        style = str(settings.get("engine_style") or "2d")
         lang = str(settings.get("voiceover_language") or "en")
         lang = lang if lang in ("en", "ar") else "en"
         character = str(settings.get("character") or "male")
+        raw_engine_style = str(settings.get("engine_style") or "").strip().lower()
+        raw_video_mode = str(settings.get("video_mode") or "").strip().lower()
+        raw_anim_style = str(settings.get("animation_style") or "").strip().lower()
+        ui_mode = raw_video_mode or raw_engine_style or "animated"
+        style = resolve_effective_engine_style(ui_mode, raw_anim_style)
+
+        # Build the unified ProductionPlan once and persist it for full auditability.
+        plan = build_production_plan(
+            company_id=company_id,
+            description=str(job.get("prompt") or ""),
+            project_id=settings.get("project_id"),
+            platform=str(settings.get("platform") or "linkedin"),
+            ui_video_mode=ui_mode,
+            ui_animation_style=raw_anim_style,
+            ui_duration=int(round(float(settings.get("duration") or 20))),
+            ui_aspect_ratio=str(settings.get("aspect_ratio") or "9:16"),
+            ui_language=lang,
+            ui_subtitles=str(settings.get("subtitles") or "en").lower() != "none",
+            ui_music=str(settings.get("background_music") or "none").lower() != "none",
+            character_ids=settings.get("character_ids"),
+        )
+        # Keep the worker's style strictly aligned with the resolved engine style (no silent 2D downgrade).
+        style = resolve_effective_engine_style(
+            plan.requirements.video_mode if plan.requirements.video_mode != "talking_avatar" else "3d",
+            plan.requirements.animation_style,
+        )
+
         music: Path | None = None
         music_name = Path(str(settings.get("background_music") or "none")).name  # a bare file name only
         if music_name and music_name != "none":
@@ -1033,6 +1061,14 @@ class VideoWorker:
             music = candidate if candidate.is_file() else None
         dest_key, dest_path = self.storage.asset_path(job_id, "output.mp4")
         job_dir = self.storage.job_dir(job_id)
+        try:
+            job_dir.mkdir(parents=True, exist_ok=True)
+            (job_dir / "production_plan.json").write_text(
+                json.dumps(plan.to_dict(), ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+        except OSError:
+            pass
         try:
             from video.composer import check_ffmpeg_available
 
@@ -1045,24 +1081,50 @@ class VideoWorker:
                 company=company,
                 brief=str(job.get("prompt") or ""),
                 output_path=Path(dest_path),
-                aspect_ratio=str(settings.get("aspect_ratio") or "9:16"),
-                seconds=float(settings.get("duration") or 20),
-                language=lang,
+                aspect_ratio=plan.requirements.aspect_ratio,
+                seconds=float(plan.requirements.duration),
+                language=plan.language,
                 voice_gender=character,
                 style=style,
                 character=character,
                 work_dir=job_dir / "free_work",
                 music=music,
+                strict_style=True,
+                locked_voiceover=plan.requirements.voiceover if plan.requirements.locked_voiceover else "",
+                locked_tagline=plan.requirements.tagline if plan.requirements.locked_tagline else "",
+                production_plan=plan,
             )
             if _is_cancelled():
                 jobs.mark_cancelled(job_id, "Cancelled by user.")
                 return jobs.STATUS_CANCELLED
             try:
-                (job_dir / f"spoken_script_{lang}.txt").write_text(res.script, encoding="utf-8")
+                (job_dir / f"spoken_script_{plan.language}.txt").write_text(res.script, encoding="utf-8")
             except OSError:
                 pass
             if res.style != style:
-                logger.warning("Free engine job %s: %s style unavailable, rendered as %s", job_id, style, res.style)
+                raise FreeVideoError(
+                    f"Requested style '{style}' was not honored (renderer returned '{res.style}'). Refusing silent fallback."
+                )
+            try:
+                (job_dir / "render_report.json").write_text(
+                    json.dumps(
+                        {
+                            "job_id": job_id,
+                            "requested_style": style,
+                            "rendered_style": res.style,
+                            "plan_validation_status": plan.validation_status,
+                            "production_plan_used": bool(getattr(res, "production_plan_used", False)),
+                            "scene_count": len(plan.scenes),
+                            "environments": [s.environment for s in plan.scenes],
+                            "qc_overall_status": (res.qc_report or {}).get("overall_status"),
+                        },
+                        ensure_ascii=False,
+                        indent=2,
+                    ),
+                    encoding="utf-8",
+                )
+            except OSError:
+                pass
             size_bytes, sha256 = storage.validate_video_file(res.path)
             jobs.create_video_asset(
                 job_id=job_id,

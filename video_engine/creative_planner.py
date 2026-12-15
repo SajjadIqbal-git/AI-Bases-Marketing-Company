@@ -25,6 +25,48 @@ DURATION_PLAN_TOLERANCE_SECONDS = 0.5
 _WORDS_PER_SECOND = {"en": 2.4, "ar": 2.1}
 
 
+def resolve_scene_environment(text: str, *, previous: str | None = None) -> str:
+    """Resolve a scene-specific environment from its visual description."""
+    low = (text or "").lower()
+    if any(w in low for w in ("kafd", "skyline", "tower", "downtown riyadh", "city view")):
+        return "riyadh_skyline"
+    if any(w in low for w in ("boardroom", "conference room", "executive meeting")):
+        return "boardroom"
+    if any(w in low for w in ("airport", "terminal", "flight", "runway")):
+        return "airport"
+    if any(w in low for w in ("shop", "store", "retail", "cashier", "cafe", "restaurant", "showroom")):
+        return "shop"
+    if any(w in low for w in ("street", "road", "highway", "traffic", "outdoor", "car", "drive")):
+        return "street"
+    if any(w in low for w in ("office", "desk", "laptop", "workspace", "accounting", "audit", "dashboard")):
+        return "office"
+    return previous or "office"
+
+
+def resolve_effective_engine_style(video_mode: str, animation_style: str = "") -> str:
+    """Strict single source of truth mapping mode/animation to engine style.
+
+    Never silently substitutes realistic or 3D modes with 2D animation.
+    """
+    mode = (video_mode or "").strip().lower()
+    anim = (animation_style or "").strip().lower()
+    if mode == "glass_promo":
+        return "glass_promo"
+    if mode == "realistic":
+        return "realistic"
+    if mode == "3d":
+        return "3d"
+    if mode == "2d":
+        return "2d"
+    if mode == "animated":
+        if anim == "anim_2d":
+            return "2d"
+        if anim in ("anim_3d", "anim_3d_motion", "anim_3d_explainer", ""):
+            return "3d"
+        raise ValueError(f"Animation style '{animation_style}' is not allowed under animated mode.")
+    raise ValueError(f"Unsupported engine video_mode '{video_mode}'.")
+
+
 @dataclass
 class SceneSpec:
     scene_id: str
@@ -297,9 +339,12 @@ def build_production_plan(
 
     scenes: list[SceneSpec] = []
     cursor = 0.0
+    prev_env: str | None = None
     for i, rs in enumerate(raw_scenes):
         dur = base_dur if i < n_scenes - 1 else round(target_dur - cursor, 2)
         end = round(cursor + dur, 2)
+        env = resolve_scene_environment(str(rs["description"]), previous=prev_env)
+        prev_env = env
         scenes.append(SceneSpec(
             scene_id=f"scene_{i + 1:02d}",
             order=i + 1,
@@ -310,7 +355,7 @@ def build_production_plan(
             character_refs=char_refs_summary,
             character_actions=["natural_gesture"] if characters else [],
             camera_movement="slow_push_in" if i % 2 == 0 else "gentle_pan",
-            environment="corporate_office",
+            environment=env,
             voiceover=vo_parts[i],
             dialogue=[],
             subtitles={

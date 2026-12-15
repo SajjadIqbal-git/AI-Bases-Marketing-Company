@@ -46,6 +46,7 @@ class FreeVideoResult:
     cost_usd: float = 0.0
     thumbnail_path: Path | None = None
     qc_report: dict[str, Any] | None = None
+    production_plan_used: bool = False
 
 
 _BRIEF_LEAD = re.compile(r"^(please\s+)?(create|make|write|produce|generate|explain|describe|show|tell\s+(people|viewers)\s+about)"
@@ -104,6 +105,7 @@ def render_scene_video(
     strict_style: bool = True,
     locked_voiceover: str = "",
     locked_tagline: str = "",
+    production_plan: Any = None,
 ) -> FreeVideoResult:
     """Make one scene video.
 
@@ -163,6 +165,7 @@ def render_scene_video(
             style="glass_promo",
             thumbnail_path=thumb if thumb and thumb.is_file() else None,
             qc_report=qc,
+            production_plan_used=production_plan is not None,
         )
     work = work_dir or output_path.with_suffix("")
     voice = work / "voiceover.wav"
@@ -237,7 +240,15 @@ def render_scene_video(
     compositor.cleanup(silent)  # the big intermediate; plan / voice stay cached unless keep_work=False
     if not keep_work and work_dir is None:
         compositor.cleanup(work)
-    return FreeVideoResult(output_path, voice_seconds, plan.script, credits, [f.source for f in footage], style=style)
+    return FreeVideoResult(
+        output_path,
+        voice_seconds,
+        plan.script,
+        credits,
+        [f.source for f in footage],
+        style=style,
+        production_plan_used=production_plan is not None,
+    )
 
 
 __all__ = ["FreeVideoResult", "offline_script", "render_scene_video"]
