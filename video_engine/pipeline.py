@@ -44,6 +44,8 @@ class FreeVideoResult:
     sources: list[str]  # visual source per scene (realistic style)
     style: str = "realistic"  # style actually rendered (may be "2d" after a fallback)
     cost_usd: float = 0.0
+    thumbnail_path: Path | None = None
+    qc_report: dict[str, Any] | None = None
 
 
 _BRIEF_LEAD = re.compile(r"^(please\s+)?(create|make|write|produce|generate|explain|describe|show|tell\s+(people|viewers)\s+about)"
@@ -100,6 +102,8 @@ def render_scene_video(
     music: Path | None = None,
     keep_work: bool = True,
     strict_style: bool = True,
+    locked_voiceover: str = "",
+    locked_tagline: str = "",
 ) -> FreeVideoResult:
     """Make one scene video.
 
@@ -112,6 +116,54 @@ def render_scene_video(
     style = (style or "realistic").lower()
     if style not in STYLES:
         raise FreeVideoError(f"Unknown style {style!r}: use {', '.join(STYLES)}.")
+    if style == "glass_promo":
+        from video_engine.qc_engine import extract_thumbnail, run_quality_control
+        from video_engine.renderers.glass_promo import render_glass_promo
+        from video_engine.requirements_engine import extract_video_requirements
+
+        gp = render_glass_promo(
+            company=company,
+            brief=brief,
+            output_path=output_path,
+            work_dir=work_dir,
+            seconds=float(seconds),
+            aspect_ratio=aspect_ratio,
+            language=language,
+            voice_gender=voice_gender,
+            locked_voiceover=locked_voiceover,
+            locked_tagline=locked_tagline,
+        )
+        thumb = output_path.with_name(f"{output_path.stem}_thumb.png")
+        try:
+            extract_thumbnail(output_path, thumb, at_seconds=min(4.5, max(0.5, float(seconds) * 0.3)))
+        except Exception:  # noqa: BLE001
+            thumb = None
+        req = extract_video_requirements(
+            brief,
+            company=company,
+            ui_video_mode="glass_promo",
+            ui_animation_style="",
+            ui_duration=int(round(seconds)),
+            ui_aspect_ratio=aspect_ratio,
+        )
+        qc = run_quality_control(
+            output_path,
+            req,
+            actual_style="glass_promo",
+            srt_path=gp.get("srt_path"),
+            ass_path=gp.get("ass_path"),
+            thumbnail_path=thumb if thumb and thumb.is_file() else None,
+        )
+        return FreeVideoResult(
+            output_path,
+            float(gp["voice_seconds"]),
+            str(gp["script"]),
+            "",
+            ["glass_promo"],
+            style="glass_promo",
+            thumbnail_path=thumb if thumb and thumb.is_file() else None,
+            qc_report=qc,
+        )
     work = work_dir or output_path.with_suffix("")
     voice = work / "voiceover.wav"
     work.mkdir(parents=True, exist_ok=True)

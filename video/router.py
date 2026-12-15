@@ -1888,3 +1888,80 @@ def get_job_publications(request: Request, job_id: int):
     if job is None:
         return JSONResponse({"ok": False, "message": "Video job not found."}, status_code=404)
     return {"ok": True, "publications": list_job_publications(job_id, company_id)}
+
+
+class PlanRequest(BaseModel):
+    description: str = ""
+    project_id: int | None = None
+    platform: str = "linkedin"
+    video_mode: str = "animated"
+    animation_style: str = "anim_3d"
+    duration: int = 40
+    aspect_ratio: str = "16:9"
+    resolution: str = "720p"
+    language: str = "en"
+    subtitles: bool = True
+    music: bool = True
+    character_ids: list[int] | None = None
+
+
+@router.post("/plan")
+def create_production_plan(request: Request, body: PlanRequest):
+    """Build and validate a multi-tenant ProductionPlan using Checkpoint B intelligence services.
+
+    Strictly derives ``company_id`` from the authenticated session — never trusts client payloads.
+    """
+    from video_engine.creative_planner import build_production_plan
+
+    company_id = _require_company_id(request)
+    if isinstance(company_id, JSONResponse):
+        return company_id
+    try:
+        plan = build_production_plan(
+            company_id=company_id,
+            description=body.description,
+            project_id=body.project_id,
+            platform=body.platform,
+            ui_video_mode=body.video_mode,
+            ui_animation_style=body.animation_style,
+            ui_duration=body.duration,
+            ui_aspect_ratio=body.aspect_ratio,
+            ui_resolution=body.resolution,
+            ui_language=body.language,
+            ui_subtitles=body.subtitles,
+            ui_music=body.music,
+            character_ids=body.character_ids,
+        )
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "message": str(exc)}, status_code=400)
+    return {"ok": True, "plan": plan.to_dict()}
+
+
+@router.get("/characters")
+def list_tenant_characters(request: Request, project_id: int | None = None):
+    """List only the authenticated company's characters and approved versions."""
+    from video_engine.character_service import resolve_characters_for_plan
+
+    company_id = _require_company_id(request)
+    if isinstance(company_id, JSONResponse):
+        return company_id
+    try:
+        chars = resolve_characters_for_plan(company_id, project_id=project_id)
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "message": str(exc)}, status_code=400)
+    return {"ok": True, "characters": [c.to_dict() for c in chars]}
+
+
+@router.get("/memory")
+def get_tenant_creative_memory(request: Request, project_id: int | None = None):
+    """Retrieve effective approved creative memory for the authenticated company."""
+    from video_engine.planning_memory import retrieve_planning_memory
+
+    company_id = _require_company_id(request)
+    if isinstance(company_id, JSONResponse):
+        return company_id
+    try:
+        ctx = retrieve_planning_memory(company_id, project_id=project_id)
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "message": str(exc)}, status_code=400)
+    return {"ok": True, "memory": ctx.to_dict()}

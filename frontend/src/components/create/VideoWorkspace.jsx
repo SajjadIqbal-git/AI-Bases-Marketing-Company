@@ -114,6 +114,8 @@ export default function VideoWorkspace({
   const costWrapRef = useRef(null);
 
   const [banner, setBanner] = useState(null);
+  const [validatedPlan, setValidatedPlan] = useState(null);
+  const [validatingPlan, setValidatingPlan] = useState(false);
   const [prompt, setPrompt] = useState("");
   const [selectedStyle, setSelectedStyle] = useState("realistic");
   const [animationStyle, setAnimationStyle] = useState("anim_3d");
@@ -1423,7 +1425,57 @@ export default function VideoWorkspace({
               >
                 {planning ? "Planning…" : "Preview scene plan"}
               </button>
+              <button
+                type="button"
+                className={BTN_GHOST}
+                disabled={validatingPlan}
+                onClick={async () => {
+                  setValidatingPlan(true);
+                  try {
+                    const resp = await fetch("/api/video/plan", {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({
+                        description: prompt,
+                        platform,
+                        video_mode: selectedStyle,
+                        animation_style: selectedStyle === "animated" ? animationStyle : "",
+                        duration: Number(durationSelect === "custom" ? customDuration : durationSelect) || 40,
+                        aspect_ratio: aspectRatio || "16:9",
+                        language: language || "en",
+                        subtitles: subtitles !== "none",
+                      }),
+                    });
+                    const data = await resp.json();
+                    if (data && data.ok) setValidatedPlan(data.plan);
+                  } catch {
+                    setBanner({ message: "Could not validate production plan.", kind: "error" });
+                  } finally {
+                    setValidatingPlan(false);
+                  }
+                }}
+              >
+                {validatingPlan ? "Validating…" : "Validate plan"}
+              </button>
             </div>
+            {validatedPlan && (
+              <div
+                id="planValidationBox"
+                className="mt-3 py-3 px-4 rounded-[10px] bg-surface-2 border border-line text-[0.8125rem]"
+              >
+                <strong>
+                  Plan Validation: {validatedPlan.validation_status}
+                </strong>{" "}
+                · {validatedPlan.scenes?.length || 0} scenes · {validatedPlan.total_planned_duration}s planned
+                {validatedPlan.warnings?.length > 0 && (
+                  <ul className="mt-1.5 list-disc pl-5 text-amber-700">
+                    {validatedPlan.warnings.map((w, i) => (
+                      <li key={i}>{w}</li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
             {planBox && (
               <div
                 id="aiPlanBox"
