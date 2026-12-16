@@ -578,10 +578,14 @@ def health():
         ffmpeg_ok = True
     except ComposerMissingDependencyError:
         ffmpeg_ok = False
+    from versions import CURRENT_SCHEMA_VERSION, CURRENT_VERSION
+
     ok = db_ok and cleanup_running and video_cleanup_running
     return JSONResponse(
         {
             "status": "ok" if ok else "degraded",
+            "version": CURRENT_VERSION,
+            "schema_version": CURRENT_SCHEMA_VERSION,
             "db": db_ok,
             "temp_storage_backend": storage.backend_name,
             "image_retention_hours": temp_storage.retention_hours(),

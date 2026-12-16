@@ -324,6 +324,42 @@ def _rounded(w: int, h: int, r: int, fill: tuple[int, ...], *, shadow: bool = Tr
     return img
 
 
+def _fit_wrap(text: str, font_fn: Any, base_size: float, max_w: float, max_lines: int = 2, min_scale: float = 0.68) -> tuple[Any, list[str]]:
+    """Shrink font size gracefully so headlines/CTAs fit cleanly without trailing ellipsis truncation."""
+    size = base_size
+    min_size = max(14.0, base_size * min_scale)
+    while True:
+        f = font_fn(size)
+        words = (text or "").split()
+        lines: list[str] = []
+        cur = ""
+        for w in words:
+            cand = f"{cur} {w}".strip()
+            if text_width(f, shape_for_pillow(cand)) <= max_w or not cur:
+                cur = cand
+            else:
+                lines.append(cur)
+                cur = w
+        if cur:
+            lines.append(cur)
+        fits_w = all(text_width(f, shape_for_pillow(ln)) <= max_w for ln in lines) if lines else True
+        if (len(lines) <= max_lines and fits_w) or size <= min_size:
+            return f, lines if len(lines) <= max_lines else _wrap(text, f, max_w, max_lines)
+        size = max(min_size, size * 0.91)
+
+
+def _transparent_logo_path(path: Path | None) -> Path | None:
+    if not path:
+        return None
+    try:
+        from video_engine.logo_system import resolve_company_transparent_logo
+
+        resolved = resolve_company_transparent_logo(None, str(path))
+        return Path(resolved) if resolved else path
+    except Exception:  # noqa: BLE001
+        return path
+
+
 def _wrap(text: str, font: Any, max_w: float, max_lines: int) -> list[str]:
     words = text.split()
     lines: list[str] = []
@@ -709,8 +745,13 @@ class Studio3DTimeline:
                 card = card.resize((max(1, int(card.width * k)), room), Image.Resampling.LANCZOS)
             st.headline_sprite = card
         else:
-            f = self._font(unit * (0.066 if self.portrait else 0.062), "display" if not self.arabic else "bold")
-            lines = _wrap(st.beat.headline, f, max_w - unit * 0.12, 2)
+            f, lines = _fit_wrap(
+                st.beat.headline,
+                lambda sz: self._font(sz, "display" if not self.arabic else "bold"),
+                unit * (0.066 if self.portrait else 0.062),
+                max_w - unit * 0.12,
+                2,
+            )
             lh = int(f.size * 1.18)
             pad = int(unit * 0.035)
             tw = int(max(text_width(f, shape_for_pillow(ln)) for ln in lines)) if lines else 10
@@ -916,12 +957,19 @@ class Studio3DTimeline:
         logo = None
         if self.brand.logo_path:
             try:
-                logo = load_scaled_logo(self.brand.logo_path, int(inner * 0.8), int(unit * 0.16))
+                lp = _transparent_logo_path(self.brand.logo_path)
+                if lp is not None:
+                    logo = load_scaled_logo(lp, int(inner * 0.8), int(unit * 0.16))
             except OSError:
                 logo = None
-        f_cta = self._font(unit * 0.062, "display" if not self.arabic else "bold")
         f_web = self._font(unit * 0.038, "semibold")
-        cta_lines = _wrap(self.plan.cta or self.plan.beats[-1].headline, f_cta, inner, 2)
+        f_cta, cta_lines = _fit_wrap(
+            self.plan.cta or self.plan.beats[-1].headline,
+            lambda sz: self._font(sz, "display" if not self.arabic else "bold"),
+            unit * 0.062,
+            inner,
+            2,
+        )
         web = self.plan.website
         h = pad
         if logo is not None:
@@ -957,13 +1005,17 @@ class Studio3DTimeline:
             return None
         unit = min(self.W, self.H)
         try:
-            logo = load_scaled_logo(self.brand.logo_path, int(unit * 0.26), int(unit * 0.075))
+            lp = _transparent_logo_path(self.brand.logo_path)
+            if lp is None:
+                return None
+            logo = load_scaled_logo(lp, int(unit * 0.28), int(unit * 0.085))
         except OSError:
             return None
-        pad = int(unit * 0.016)
-        badge = _rounded(logo.width + pad * 2, logo.height + pad * 2, int(unit * 0.018), (255, 255, 255, 235))
-        badge.alpha_composite(logo, (14 + pad, 14 + pad))
-        return badge
+        # Render transparent logo directly with NO opaque white rectangular box.
+        pad = 14
+        out = Image.new("RGBA", (logo.width + pad * 2, logo.height + pad * 2), (0, 0, 0, 0))
+        out.alpha_composite(logo, (pad, pad))
+        return out
 
     # ------------------------------------------------------------------ captions
 

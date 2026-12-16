@@ -80,13 +80,27 @@ _TAGLINE_INLINE_RE = re.compile(
     r"\bTAGLINE\s*:\s*(?:\"([^\"]+)\"|'([^']+)'|([^\n]+?))(?=\s+(?:VOICEOVER|SCENE\s+\d+|DURATION|STYLE|MUSIC|SUBTITLES|ASPECT|RESOLUTION)\s*:|\n|\Z)",
     re.IGNORECASE,
 )
-_DURATION_LABEL_RE = re.compile(r"(?:^|\n)\s*DURATION\s*:\s*(\d{1,3})\s*(?:s|sec|secs|second|seconds)?", re.IGNORECASE)
+_DURATION_LABEL_RE = re.compile(
+    r"(?:^|\n)\s*(?:[-*•]\s*)?(?:\*\*)?DURATION(?:\*\*)?\s*:\s*(\d{1,3})\s*(?:s|sec|secs|second|seconds)?",
+    re.IGNORECASE,
+)
 _DURATION_PROSE_RE = re.compile(r"\b(\d{1,3})[- ]?(?:second|seconds|sec|secs)\b", re.IGNORECASE)
 _SCENE_RE = re.compile(
-    r"(?:^|\n)\s*SCENE\s+(\d+)\s*(?:\(([^)]*)\))?\s*:\s*(.+?)(?=\n\s*(?:SCENE\s+\d+|VOICEOVER|TAGLINE|DURATION|STYLE|FINAL OUTPUT)\s*(?:\([^)]*\))?\s*:|\Z)",
+    r"(?:^|\n)\s*(?:###?\s*)?SCENE\s+(\d+)\s*(?:[-–—]\s*[^(\n]+)?(?:\(([^)]*)\))?\s*:?\s*(.+?)(?=\n\s*(?:###?\s*)?(?:SCENE\s+\d+|VOICEOVER|TAGLINE|DURATION|STYLE|FINAL OUTPUT|###)\s*(?:[-–—:(]|\s)|\Z)",
     re.IGNORECASE | re.DOTALL,
 )
-_STYLE_LABEL_RE = re.compile(r"(?:^|\n)\s*STYLE\s*:\s*([^\n]+)", re.IGNORECASE)
+_STYLE_LABEL_RE = re.compile(
+    r"(?:^|\n)\s*(?:[-*•]\s*)?(?:\*\*)?(?:visual\s+mode|video\s+mode|rendering\s+mode|style)(?:\*\*)?\s*:\s*([^\n]+)",
+    re.IGNORECASE,
+)
+_ASPECT_LABEL_RE = re.compile(
+    r"(?:^|\n)\s*(?:[-*•]\s*)?(?:\*\*)?aspect\s+ratio(?:\*\*)?\s*:\s*([^\n]+)",
+    re.IGNORECASE,
+)
+_RESOLUTION_LABEL_RE = re.compile(
+    r"(?:^|\n)\s*(?:[-*•]\s*)?(?:\*\*)?resolution(?:\*\*)?\s*:\s*([^\n]+)",
+    re.IGNORECASE,
+)
 
 
 def extract_negative_constraints(text: str) -> list[str]:
@@ -148,34 +162,60 @@ def _detect_prompt_duration(text: str) -> int | None:
 
 
 def _detect_prompt_style(text: str) -> tuple[str | None, str | None]:
-    """Infer explicit (video_mode, animation_style) only when strongly stated."""
+    """Infer explicit (video_mode, animation_style) only when strongly stated.
+
+    Prioritizes explicit labeled directives (e.g. ``- Visual mode: Premium 3D animated video.``)
+    over incidental prose mentions elsewhere in the brief.
+    """
     m = _STYLE_LABEL_RE.search(text or "")
+    has_label = m is not None
     sample = (m.group(1) if m else text or "").lower()
     if re.search(r"\b(glass_promo|glassmorphism|glass\s+morphism|translucent\s+glass|frosted\s+glass)\b", sample):
         return "glass_promo", ""
-    if re.search(r"\b(ultra[- ]?realistic|photorealistic|realistic (?:ai )?(?:cinematic )?video|live[- ]action)\b", sample):
-        return "realistic", ""
     if re.search(r"\b3d\s+motion\s+graphics?\b", sample):
         return "animated", "anim_3d_motion"
     if re.search(r"\b3d\s+corporate\s+explainer\b", sample):
         return "animated", "anim_3d_explainer"
-    if re.search(r"\b3d\s+animated|3d\s+character\s+animation\b", sample):
+    if re.search(r"\b(3d\s+animated|3d\s+animation|3d\s+character\s+animation|animated\s+corporate\s+story)\b", sample):
         return "animated", "anim_3d"
-    if re.search(r"\b2d\s+animated|2d\s+character\s+animation\b", sample):
+    if re.search(r"\b(2d\s+animated|2d\s+animation|2d\s+character\s+animation)\b", sample):
         return "animated", "anim_2d"
     if re.search(r"\btalking\s+presenter|talking\s+avatar|spokesperson\b", sample):
         return "talking_avatar", ""
+    if re.search(
+        r"(?<!no\s)(?<!not\s)(?<!than\s)\b(ultra[- ]?realistic|photorealistic|realistic\s+(?:ai\s+)?(?:cinematic\s+)?video|live[- ]action)\b",
+        sample,
+    ):
+        # Do not let incidental "realistic" prose flip an explicit "3D animated" label.
+        if has_label and "animat" in sample:
+            return "animated", "anim_3d"
+        return "realistic", ""
     return None, None
 
 
 def _detect_prompt_aspect(text: str) -> str | None:
-    low = (text or "").lower()
-    if "9:16" in low or "vertical" in low:
+    m = _ASPECT_LABEL_RE.search(text or "")
+    sample = (m.group(1) if m else text or "").lower()
+    if "9:16" in sample or "vertical" in sample:
         return "9:16"
-    if "16:9" in low or "landscape" in low or "widescreen" in low:
+    if "16:9" in sample or "landscape" in sample or "widescreen" in sample:
         return "16:9"
-    if "1:1" in low or "square" in low:
+    if "1:1" in sample or "square" in sample:
         return "1:1"
+    return None
+
+
+def _detect_prompt_resolution(text: str) -> str | None:
+    m = _RESOLUTION_LABEL_RE.search(text or "")
+    if not m:
+        return None
+    val = m.group(1).strip().rstrip(".")
+    dim = re.search(r"(\d{3,4})\s*[x×]\s*(\d{3,4})", val)
+    if dim:
+        return f"{dim.group(1)}x{dim.group(2)}"
+    p = re.search(r"\b(480p|720p|1080p|4k)\b", val, re.IGNORECASE)
+    if p:
+        return p.group(1).lower()
     return None
 
 
@@ -260,6 +300,7 @@ def extract_video_requirements(
         )
     effective_dur = prompt_dur if prompt_dur is not None else int(ui_duration)
     effective_aspect = prompt_aspect or ui_aspect_ratio
+    effective_resolution = _detect_prompt_resolution(text) or ui_resolution
 
     return VideoRequirements(
         campaign=str(c.get("company_name") or "").strip(),
@@ -270,7 +311,7 @@ def extract_video_requirements(
         animation_style=effective_anim,
         duration=effective_dur,
         aspect_ratio=effective_aspect,
-        resolution=ui_resolution,
+        resolution=effective_resolution,
         scenes=scenes,
         characters=characters,
         voiceover=voiceover,

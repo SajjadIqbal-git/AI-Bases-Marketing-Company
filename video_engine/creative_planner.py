@@ -11,6 +11,7 @@ Combines:
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -165,13 +166,32 @@ def _split_script_across_scenes(script: str, count: int) -> list[str]:
     return parts
 
 
+_EXPLICIT_EN_VO_RE = re.compile(
+    r"\b(?:english\s+(?:voiceover|narration|voice|audio)|voiceover\s*[:\-]?\s*[^\n.]{0,20}\benglish\b|in\s+english)\b",
+    re.IGNORECASE,
+)
+_EXPLICIT_AR_VO_RE = re.compile(
+    r"\b(?:arabic\s+(?:voiceover|narration|voice|audio)|voiceover\s+in\s+arabic|narration\s+in\s+arabic)\b",
+    re.IGNORECASE,
+)
+
+
 def _detect_language(description: str, fallback: str = "en") -> str:
-    if any("\u0600" <= ch <= "\u06FF" for ch in (description or "")):
+    """Respect explicit user language selection; never flip English videos to Arabic
+    merely because the word 'arabic' appears in an optional note.
+    """
+    text = description or ""
+    low = text.lower()
+    # Explicit English voiceover/narration always wins over incidental Arabic notes/words.
+    if _EXPLICIT_EN_VO_RE.search(low) and not _EXPLICIT_AR_VO_RE.search(low):
+        return "en"
+    # Genuine Arabic script in the prompt (without explicit English voiceover) -> Arabic.
+    if any("\u0600" <= ch <= "\u06FF" for ch in text):
         return "ar"
-    low = (description or "").lower()
-    if "arabic" in low:
+    # Only explicit Arabic voiceover/narration request overrides the UI selection.
+    if _EXPLICIT_AR_VO_RE.search(low):
         return "ar"
-    return fallback
+    return fallback if fallback in ("en", "ar") else "en"
 
 
 def _renderer_capability_check(video_mode: str, animation_style: str) -> ValidationCheck:

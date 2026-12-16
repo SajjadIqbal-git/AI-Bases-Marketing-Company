@@ -1013,6 +1013,7 @@ class VideoWorker:
         import json
         from pathlib import Path
 
+        from video_engine.caption_extractor import extract_explicit_caption
         from video_engine.creative_planner import build_production_plan, resolve_effective_engine_style
         from video_engine.errors import FreeVideoError
         from video_engine.pipeline import render_scene_video
@@ -1024,8 +1025,19 @@ class VideoWorker:
             return jobs.finalize_lost_claim(job_id)
         _is_cancelled = self._cancel_checker(job_id, min_interval=0.0)
         company = db.get_company(company_id)
-        lang = str(settings.get("voiceover_language") or "en")
-        lang = lang if lang in ("en", "ar") else "en"
+        raw_prompt = str(job.get("prompt") or "")
+        extracted_caption = extract_explicit_caption(main_description=raw_prompt)
+        visual_prompt = extracted_caption.stripped_description if extracted_caption.is_explicit else raw_prompt
+
+        raw_vo_lang = str(settings.get("voiceover_language") or "en").strip().lower()
+        voiceover_enabled = raw_vo_lang != "none"
+        lang = raw_vo_lang if raw_vo_lang in ("en", "ar") else "en"
+        raw_sub_lang = str(
+            settings.get("subtitle_language")
+            or settings.get("subtitles")
+            or (lang if voiceover_enabled else "none")
+        ).strip().lower()
+        sub_lang = raw_sub_lang if raw_sub_lang in ("en", "ar", "none") else "none"
         character = str(settings.get("character") or "male")
         raw_engine_style = str(settings.get("engine_style") or "").strip().lower()
         raw_video_mode = str(settings.get("video_mode") or "").strip().lower()
@@ -1036,7 +1048,7 @@ class VideoWorker:
         # Build the unified ProductionPlan once and persist it for full auditability.
         plan = build_production_plan(
             company_id=company_id,
-            description=str(job.get("prompt") or ""),
+            description=visual_prompt,
             project_id=settings.get("project_id"),
             platform=str(settings.get("platform") or "linkedin"),
             ui_video_mode=ui_mode,
@@ -1044,7 +1056,7 @@ class VideoWorker:
             ui_duration=int(round(float(settings.get("duration") or 20))),
             ui_aspect_ratio=str(settings.get("aspect_ratio") or "9:16"),
             ui_language=lang,
-            ui_subtitles=str(settings.get("subtitles") or "en").lower() != "none",
+            ui_subtitles=sub_lang != "none",
             ui_music=str(settings.get("background_music") or "none").lower() != "none",
             character_ids=settings.get("character_ids"),
         )
@@ -1070,6 +1082,11 @@ class VideoWorker:
                 json.dumps(plan.to_dict(), ensure_ascii=False, indent=2),
                 encoding="utf-8",
             )
+            if extracted_caption.is_explicit:
+                (job_dir / "extracted_caption.json").write_text(
+                    json.dumps(extracted_caption.to_dict(), ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
         except OSError:
             pass
         try:
@@ -1082,7 +1099,7 @@ class VideoWorker:
                 return jobs.STATUS_CANCELLED
             res = render_scene_video(
                 company=company,
-                brief=str(job.get("prompt") or ""),
+                brief=visual_prompt,
                 output_path=Path(dest_path),
                 aspect_ratio=plan.requirements.aspect_ratio,
                 seconds=float(plan.requirements.duration),
@@ -1093,9 +1110,11 @@ class VideoWorker:
                 work_dir=job_dir / "free_work",
                 music=music,
                 strict_style=True,
-                locked_voiceover=plan.requirements.voiceover if plan.requirements.locked_voiceover else "",
+                locked_voiceover=plan.requirements.voiceover if (voiceover_enabled and plan.requirements.locked_voiceover) else "",
                 locked_tagline=plan.requirements.tagline if plan.requirements.locked_tagline else "",
                 production_plan=plan,
+                voiceover_enabled=voiceover_enabled,
+                subtitle_language=sub_lang,
             )
             if _is_cancelled():
                 jobs.mark_cancelled(job_id, "Cancelled by user.")
@@ -1120,6 +1139,10 @@ class VideoWorker:
                             "scene_count": len(plan.scenes),
                             "environments": [s.environment for s in plan.scenes],
                             "qc_overall_status": (res.qc_report or {}).get("overall_status"),
+                            "voiceover_enabled": voiceover_enabled,
+                            "voiceover_language": "none" if not voiceover_enabled else plan.language,
+                            "subtitle_language": sub_lang,
+                            "caption_source": extracted_caption.source,
                         },
                         ensure_ascii=False,
                         indent=2,

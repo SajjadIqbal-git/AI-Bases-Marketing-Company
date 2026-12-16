@@ -832,13 +832,13 @@ def _logo_badge(brand: AnimatedBrandAssets, h: int) -> Image.Image | None:
     if brand.logo_path is None:
         return None
     try:
-        logo = load_scaled_logo(brand.logo_path, int(h * 4.5), int(h * 0.7))
+        from video_engine.logo_system import resolve_company_transparent_logo
+
+        resolved = resolve_company_transparent_logo(None, str(brand.logo_path)) or str(brand.logo_path)
+        logo = load_scaled_logo(Path(resolved), int(h * 4.5), int(h * 0.85))
     except OSError:
         return None
-    pad_x, pad_y = int(h * 0.3), int(h * 0.15)
-    box, pad = _rounded_box(logo.width + 2 * pad_x, logo.height + 2 * pad_y, radius=int(h * 0.25), fill=(255, 255, 255, 240), shadow=True)
-    box.alpha_composite(logo, (pad + pad_x, pad + pad_y))
-    return box
+    return logo.convert("RGBA")
 
 
 # --------------------------------------------------------------------------------------------------

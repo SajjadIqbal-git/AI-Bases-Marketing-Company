@@ -26,7 +26,7 @@ SOURCE_AI_FALLBACK = "ai_generated_fallback"
 # Caption section header labels (supports Markdown #/##/###, bold **...**, and plain-text "Label:")
 _CAPTION_LABEL_RE = re.compile(
     r"^(?P<hashes>#{1,6}\s+)?(?:\*\*)?\s*(?P<label>"
-    r"linkedin\s+(?:post\s+)?caption|"
+    r"linkedin\s+(?:(?:post|video)\s+)?caption|"
     r"post\s+caption|"
     r"social\s+(?:media\s+)?caption|"
     r"caption(?:\s+text)?"
@@ -78,6 +78,59 @@ class ExtractedCaption:
         }
 
 
+_HASHTAG_LINE_RE = re.compile(r"^(?:#[A-Za-z0-9_\u0600-\u06FF]+(?:\s+|$)){2,}$")
+_PRODUCTION_NOISE_RE = re.compile(
+    r"\b(?:scene\s+\d+|ffmpeg|aspect\s+ratio\s*:|duration\s*:|resolution\s*:|frame\s+rate\s*:|"
+    r"voiceover\s*:|subtitles?\s*:|storyboard|pipeline\s+execution)\b",
+    re.IGNORECASE,
+)
+
+
+def _extract_unlabeled_trailing_caption(raw: str) -> tuple[str, str, str]:
+    """Conservative detector for an unlabeled trailing social caption ending in 2+ hashtags."""
+    if not raw:
+        return "", "", raw
+    normalized = raw.replace("\r\n", "\n").replace("\r", "\n")
+    lines = normalized.split("\n")
+    end = len(lines) - 1
+    while end >= 0 and not lines[end].strip():
+        end -= 1
+    if end < 1 or not _HASHTAG_LINE_RE.match(lines[end].strip()):
+        return "", "", raw
+    # Walk backwards up to 16 lines to find the start of the social caption block (stop at headings or dividers).
+    start = end
+    blank_count = 0
+    for i in range(end - 1, -1, -1):
+        s = lines[i].strip()
+        if not s:
+            blank_count += 1
+            if blank_count >= 3:
+                break
+            start = i
+            continue
+        blank_count = 0
+        if re.match(r"^#{1,6}\s+\S", s) or re.match(r"^(?:---+|\*\*\*+|___+)$", s):
+            start = i + 1
+            break
+        if _PRODUCTION_NOISE_RE.search(s):
+            return "", "", raw
+        start = i
+        if end - start >= 18:
+            break
+    block_lines = lines[start : end + 1]
+    while block_lines and not block_lines[0].strip():
+        block_lines.pop(0)
+        start += 1
+    # Must contain actual prose before the hashtag line.
+    if len([ln for ln in block_lines if ln.strip()]) < 2:
+        return "", "", raw
+    caption_text = "\n".join(block_lines)
+    if _PRODUCTION_NOISE_RE.search(caption_text):
+        return "", "", raw
+    remaining = "\n".join(lines[:start] + lines[end + 1 :]).strip()
+    return caption_text, "trailing_hashtag_caption", remaining
+
+
 def _extract_from_text(raw: str) -> tuple[str, str, str]:
     """Extract (caption_text, matched_label, remaining_visual_text) from a description block.
 
@@ -103,7 +156,7 @@ def _extract_from_text(raw: str) -> tuple[str, str, str]:
             break
 
     if start_idx < 0:
-        return "", "", raw
+        return _extract_unlabeled_trailing_caption(raw)
 
     body_lines: list[str] = []
     if inline_first:

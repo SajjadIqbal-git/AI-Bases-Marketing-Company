@@ -245,7 +245,10 @@ def resolve_company_transparent_logo(company_id: int | None, explicit_path: str 
             logger.debug("Could not lookup brand logo for company_id=%s: %s", company_id, exc)
     if not candidate:
         return ""
-    trans = Path(candidate).with_name(f"{Path(candidate).stem}_transparent.png")
+    cand_path = Path(candidate)
+    if cand_path.stem.endswith("_transparent"):
+        return str(cand_path)
+    trans = cand_path.with_name(f"{cand_path.stem}_transparent.png")
     if trans.is_file():
         return str(trans)
     return str(prepare_transparent_logo(candidate, trans))

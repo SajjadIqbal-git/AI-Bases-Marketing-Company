@@ -1,0 +1,193 @@
+{
+  "project": "AI-Bases-Marketing-Company / Postroom",
+  "branch": "main",
+  "production_url": "https://taslim.vdc.services:5000",
+  "backend_bind": "127.0.0.1:8090",
+  "current_released_version": "2.5.0",
+  "current_commit": "ca8493d",
+  "pending_version": "2.5.1",
+  "latest_schema_version": 4,
+  "updated_at": "2026-12-16",
+  "versions": [
+    {
+      "version": "1.0.0",
+      "title": "Basic LinkedIn Image & Post Generator",
+      "date_range": "2026-11-22 – 2026-12-04",
+      "commits": "d620909 → a8a9851",
+      "status": "Released (Historical)",
+      "schema_version": 1,
+      "platforms": ["LinkedIn"],
+      "media_types": ["Text Posts", "Static Images"],
+      "db_tables_added": [
+        "companies",
+        "drafts",
+        "linkedin_connections",
+        "oauth_pending",
+        "oauth_states"
+      ],
+      "highlights": [
+        "Company login, session handling, and LinkedIn OAuth integration (d620909).",
+        "Basic UI for generating marketing post drafts and AI images (a259be3, fa34113, 9ac3265).",
+        "Gemini option and environment-configurable AI models (0cef2fa, 7e63105).",
+        "Saudi cultural/brand guidelines, official logo compositing, and TTL temp image storage (7e63105).",
+        "Wide transparent logo scaling for Blue Ledger Advisory & CPAs (de4972c).",
+        "/health endpoint, CORS/proxy setup, and deployment ignores (a8a9851)."
+      ],
+      "migration_notes": "Initial SQLite schema creation (companies, drafts, LinkedIn OAuth tables)."
+    },
+    {
+      "version": "2.0.0",
+      "title": "Video Studio, Multi-Platform Publishing & Security",
+      "date_range": "2026-12-07 – 2026-12-08",
+      "commits": "89a5f7d → c6e0375",
+      "status": "Released (Historical)",
+      "schema_version": 2,
+      "platforms": ["LinkedIn", "Instagram", "Facebook", "TikTok", "X", "YouTube"],
+      "media_types": ["Text Posts", "Static Images", "Videos (AI / Animated)"],
+      "db_tables_added": [
+        "video_jobs",
+        "video_assets",
+        "video_publications",
+        "platform_apps",
+        "social_connections"
+      ],
+      "highlights": [
+        "fal.ai video provider adapter and conservative pricing module (89a5f7d).",
+        "Persistent video_jobs queue, dedicated VideoWorker, and local temp video storage (1838d00).",
+        "Video Studio frontend, capabilities, cost estimation, and Saudi prompt builder (e61baa4).",
+        "Piper offline TTS voiceover engine and independent EN/AR subtitles (cabf91b).",
+        "Modular Saudi Cultural Validation Service (85b3276).",
+        "CPU-bounded FFmpeg composition, audio ducking, and FFprobe validation (860d4bb).",
+        "Pillow + FFmpeg animated video engine (863bf63).",
+        "Multi-platform social video publishing integration (bf3cf33).",
+        "Security hardening: AES-256-GCM, CSRF/SSRF protection, health checks, deploy.ps1 (452ad03, c6e0375)."
+      ],
+      "migration_notes": "Additive migration adding video job queue, assets, publication tracking, and multi-platform OAuth tables."
+    },
+    {
+      "version": "2.1.0",
+      "title": "React + Tailwind UI Redesign & $0 Free Video Engine",
+      "date_range": "2026-12-12 – 2026-12-14",
+      "commits": "b979087 → 84d3ba7",
+      "status": "Released (Historical)",
+      "schema_version": 3,
+      "platforms": ["LinkedIn", "Instagram", "Facebook", "TikTok", "X", "YouTube"],
+      "media_types": ["Text Posts", "Static Images", "Realistic Video", "2D Animation", "3D Animation"],
+      "db_tables_added": [
+        "password_reset_tokens"
+      ],
+      "highlights": [
+        "Complete frontend rewrite to React + Tailwind CSS with analytics graphs and history view (b22a469).",
+        "Password reset/change flows, faceless 2D mode, and 10,000-character brief limit (8014eb1).",
+        "Free local video engine (video_engine/) with Pixabay stock and free fallback chain (5d5b4c1).",
+        "VIDEO_FREE_MODE=1 routing Create-page videos to $0 local engine (6547752, 245b3fc).",
+        "Smart caption detection, caption switcher, and faster FFmpeg presets (79af60c).",
+        "Strict video style mode enforcement and configured ffprobe (36a0d26, fcc244c, 84d3ba7).",
+        "Default internal backend port updated to 8090 behind IIS HTTPS :5000 (7c1d9f6)."
+      ],
+      "migration_notes": "Additive password_reset_tokens table. Requires rebuilding frontend/dist with npm run build."
+    },
+    {
+      "version": "2.2.0",
+      "title": "Multi-Tenant Foundation & Glass Promo (Checkpoints A–D)",
+      "date_range": "2026-12-15",
+      "commits": "46c5bbd → ccf9e44",
+      "status": "Deployed (ccf9e44)",
+      "schema_version": 4,
+      "platforms": ["LinkedIn", "Instagram", "Facebook", "TikTok", "X", "YouTube"],
+      "media_types": ["Text Posts", "Static Images", "Realistic", "2D", "3D", "Glass Promo"],
+      "db_tables_added": [
+        "projects",
+        "company_brand_assets",
+        "creative_memory",
+        "characters",
+        "character_versions",
+        "character_assets"
+      ],
+      "highlights": [
+        "Checkpoint A (46c5bbd): Multi-tenant DB foundation, admin hardening, brand isolation, glass_promo renderer.",
+        "Checkpoint B (06f7674): Creative memory retrieval (Generation > Project > Brand > Neutral), character service, creative planner.",
+        "Checkpoint C (1f6d410): Integrated planner/memory/characters into worker & pipeline, glass_promo dispatch, enhanced QC.",
+        "Checkpoint D (ccf9e44): Glass Promo UI card, storyboard preview, QC report UI, multi-format downloads, E2E verification."
+      ],
+      "migration_notes": "Idempotent additive multi-tenant migration + project_id columns on drafts and video_jobs. Always take SQLite online backup first."
+    },
+    {
+      "version": "2.3.0",
+      "title": "Video Studio Phases 1–4 (Commercial 3D & Arabic RTL)",
+      "date_range": "2026-12-15",
+      "commits": "9caff54 → 0519111",
+      "status": "Deployed (0519111)",
+      "schema_version": 4,
+      "platforms": ["LinkedIn", "Instagram", "Facebook", "TikTok", "X", "YouTube"],
+      "media_types": ["Text Posts", "Static Images", "Realistic", "2D", "3D", "Commercial 3D", "Glass Promo"],
+      "db_tables_added": [],
+      "highlights": [
+        "Phase 1 (9caff54): Unified ProductionPlan wired into VideoWorker with strict mode routing and render_report.json.",
+        "Phase 2 (9aa0756): PBR lighting, multi-character scene director, industry sets, MIT Xbot GLB.",
+        "Phase 3 (e218590, b5c538e, c7d7c33): Commercial 3D engine, tenant logo retrieval, Arabic RTL shaping, responsive end-card wrapping, website guard.",
+        "Phase 4 (0519111): glass_promo Arabic RTL parity, Windows taskkill browser cleanup, temp cleanup hardening, GLB guide, release runbook."
+      ],
+      "migration_notes": "No DB schema changes from v2.2.0. Requires Playwright/Edge/Chrome for 3D rendering and FFmpeg on PATH."
+    },
+    {
+      "version": "2.4.0",
+      "title": "Stabilization, Cleanup & Performance Optimization (Phases 5–8)",
+      "date_range": "2026-12-15",
+      "commits": "52a8700 → 803741d",
+      "status": "Released",
+      "schema_version": 4,
+      "platforms": ["LinkedIn", "Instagram", "Facebook", "TikTok", "X", "YouTube"],
+      "media_types": ["Text Posts", "Static Images", "Realistic", "2D", "3D", "Commercial 3D", "Glass Promo"],
+      "db_tables_added": [],
+      "highlights": [
+        "9:16 Glass Promo portrait scaling, aligned KPI chart bars, and Arabic step localization (52a8700).",
+        "deploy.bat venv resolution regression tests supporting repo-local and C:\\Sajjad\\venv (79f24db).",
+        "Split optional lip-sync deps into requirements-lipsync.txt; LRU-cached draw_glass_panel() (9.7x faster) (8409e00).",
+        "Moved backups to C:\\Sajjad\\postroom_backups and ignored /backups/, /tests/, /docs/ (8409e00).",
+        "Replaced Tailwind v4 arbitrary utilities with canonical classes in VideoWorkspace.jsx (803741d)."
+      ],
+      "migration_notes": "No DB schema changes. External backup folder is C:\\Sajjad\\postroom_backups."
+    },
+    {
+      "version": "2.5.0",
+      "title": "Caption Extraction, Transparent Logo System & OAuth Fix",
+      "date_range": "2026-12-15",
+      "commits": "ca8493d",
+      "status": "Current main HEAD",
+      "schema_version": 4,
+      "platforms": ["LinkedIn", "Instagram", "Facebook", "TikTok", "X", "YouTube"],
+      "media_types": ["Text Posts", "Static Images", "Realistic", "2D", "3D", "Commercial 3D", "Glass Promo"],
+      "db_tables_added": [],
+      "highlights": [
+        "Centralized caption_extractor.py preserving explicit user captions verbatim.",
+        "BFS flood-fill logo_system.py and blueledger-logo_transparent.png.",
+        "Removed white logo badges from motion_graphics.py and glass_promo.py.",
+        "Trusted-proxy LinkedIn OAuth origin fix in main.py and web.config for https://taslim.vdc.services:5000."
+      ],
+      "migration_notes": "No DB schema changes. Ensure HTTP_X_FORWARDED_HOST is allowed in IIS URL Rewrite and disable ARR 'Reverse rewrite host in response headers'."
+    },
+    {
+      "version": "2.5.1",
+      "title": "Video Compliance, Video #9 Root Fixes & Version Registry (Pending)",
+      "date_range": "2026-12-16",
+      "commits": "Uncommitted local working tree",
+      "status": "Pending (105/105 tests passing)",
+      "schema_version": 4,
+      "platforms": ["LinkedIn", "Instagram", "Facebook", "TikTok", "X", "YouTube"],
+      "media_types": ["Text Posts", "Static Images", "Realistic", "2D", "3D", "Commercial 3D", "Glass Promo"],
+      "db_tables_added": [],
+      "highlights": [
+        "Fixed Visual mode / Duration / Aspect ratio / Resolution markdown directive parsing so incidental 'realistic AI video' prose never overrides 'Visual mode: Premium 3D animated video.' (video_engine/requirements_engine.py).",
+        "Independent voiceover_language ('none' skips TTS) and subtitle_language handling (video/worker.py, video_engine/pipeline.py).",
+        "Prevented incidental 'arabic' mentions from overriding explicit English UI voiceover (video_engine/creative_planner.py).",
+        "Caption stripping before planning/rendering + fallback detection for unlabeled trailing hashtag captions (video_engine/caption_extractor.py).",
+        "Removed opaque white logo boxes in studio3d.py, renderer.py, cartoon.py, and reel.py; added _fit_wrap() in studio3d.py to stop ellipsis truncation.",
+        "Guarded logo_system.py against duplicate *_transparent_transparent.png files.",
+        "Added in-code versions/ registry (manifest.json, __init__.py, check.py, generate_pdf.py) and generated VERSION_HISTORY.pdf for DB/deployment tracking.",
+        "Exposed live app version and schema_version in GET /health (main.py)."
+      ],
+      "migration_notes": "No DB schema changes (remains S4, 17 tables). Run '.\\venv\\Scripts\\python.exe -m versions.check --pdf' after every release bump; commit, push, and deploy via .\\deploy.bat after approval."
+    }
+  ]
+}

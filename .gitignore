@@ -38,3 +38,4 @@ samples/
 # Temporary render / download files
 *.studio3d.tmp.*
 *.part
+*.pdf

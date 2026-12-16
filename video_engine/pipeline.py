@@ -106,6 +106,8 @@ def render_scene_video(
     locked_voiceover: str = "",
     locked_tagline: str = "",
     production_plan: Any = None,
+    voiceover_enabled: bool = True,
+    subtitle_language: str | None = None,
 ) -> FreeVideoResult:
     """Make one scene video.
 
@@ -245,14 +247,23 @@ def render_scene_video(
             logger.warning("Realistic visuals unavailable (%s); rendering in the 2D style instead.", exc)
             style = "2d"
 
-    if voice.is_file():
+    effective_sub_lang = (
+        subtitle_language.strip().lower()
+        if subtitle_language is not None
+        else (language if voiceover_enabled else "none")
+    )
+    if not voiceover_enabled:
+        voice_seconds = float(seconds)
+        words, loudness, method = [], [], "disabled"
+        logger.info("Scene video: voiceover disabled; skipping TTS synthesis (%.1fs)", voice_seconds)
+    elif voice.is_file():
         from video.voiceover import validate_wav_bytes
 
         voice_seconds = float(validate_wav_bytes(voice.read_bytes())[0])
+        words, loudness, method = word_timings(voice, plan.script, language=language)
     else:
         voice_seconds = synthesize_voice(plan.script, voice, language=language, gender=voice_gender)
-
-    words, loudness, method = word_timings(voice, plan.script, language=language)
+        words, loudness, method = word_timings(voice, plan.script, language=language)
     logger.info("Scene video: %d words timed via %s, %.1fs voice", len(words), method, voice_seconds)
     silent = work / "silent.mp4"
 
@@ -281,11 +292,12 @@ def render_scene_video(
         render(style)
 
     width, height = frame_size(aspect_ratio)
-    write_ass(words, output_path.with_suffix(".ass"), width=width, height=height, language=language,
-              accent=accent_rgb(company))
-    write_srt(words, output_path.with_suffix(".srt"))
+    if effective_sub_lang in ("en", "ar") and words:
+        write_ass(words, output_path.with_suffix(".ass"), width=width, height=height, language=effective_sub_lang,
+                  accent=accent_rgb(company))
+        write_srt(words, output_path.with_suffix(".srt"))
 
-    compositor.mix_audio(silent, voice, output_path, voice_seconds=voice_seconds, music=music)
+    compositor.mix_audio(silent, voice if voiceover_enabled else None, output_path, voice_seconds=voice_seconds, music=music)
     from video_engine.renderers.realistic import credits_line
 
     credits = credits_line(footage)

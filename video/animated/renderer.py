@@ -1005,25 +1005,32 @@ def _fit_headline(text: str, *, arabic: bool, base: float, max_w: float, max_lin
 
 
 def _logo_badge(brand_assets: AnimatedBrandAssets, max_w: int, max_h: int, *, arabic: bool) -> Image.Image:
-    """Logo (or a wordmark) on a white rounded badge with a soft drop shadow."""
+    """Transparent company logo composited directly (wordmark badge only when no logo file exists)."""
     pad_x, pad_y = int(max_h * 0.32), int(max_h * 0.24)
     logo = None
     if brand_assets.logo_path is not None:
         try:
-            logo = load_scaled_logo(brand_assets.logo_path, max_w - pad_x * 2, max_h - pad_y * 2)
+            from video_engine.logo_system import resolve_company_transparent_logo
+
+            resolved = resolve_company_transparent_logo(None, str(brand_assets.logo_path)) or str(brand_assets.logo_path)
+            logo = load_scaled_logo(Path(resolved), max_w, max_h)
         except OSError:
             logo = None
-    if logo is None:
-        name = brand_assets.brand.official_name
-        font = load_weighted_font(int(max_h * 0.34), weight="bold", arabic=contains_arabic(name) or arabic)
-        logo = _render_line(name, font, brand_assets.bg_bottom if contrast_ratio(brand_assets.bg_bottom, (255, 255, 255)) >= 4.5
-                            else (17, 24, 39))
-        if logo.width > max_w - pad_x * 2:
-            r = (max_w - pad_x * 2) / logo.width
-            logo = logo.resize((max(1, int(logo.width * r)), max(1, int(logo.height * r))), Image.Resampling.LANCZOS)
-    bw, bh = logo.width + pad_x * 2, logo.height + pad_y * 2
+    if logo is not None:
+        return logo.convert("RGBA")
+    name = brand_assets.brand.official_name
+    font = load_weighted_font(int(max_h * 0.34), weight="bold", arabic=contains_arabic(name) or arabic)
+    wordmark = _render_line(
+        name,
+        font,
+        brand_assets.bg_bottom if contrast_ratio(brand_assets.bg_bottom, (255, 255, 255)) >= 4.5 else (17, 24, 39),
+    )
+    if wordmark.width > max_w - pad_x * 2:
+        r = (max_w - pad_x * 2) / wordmark.width
+        wordmark = wordmark.resize((max(1, int(wordmark.width * r)), max(1, int(wordmark.height * r))), Image.Resampling.LANCZOS)
+    bw, bh = wordmark.width + pad_x * 2, wordmark.height + pad_y * 2
     box, pad = _rounded_box(bw, bh, radius=int(bh * 0.28), fill=(255, 255, 255, 250), shadow=True)
-    box.alpha_composite(logo, (pad + pad_x, pad + pad_y))
+    box.alpha_composite(wordmark, (pad + pad_x, pad + pad_y))
     return box
 
 

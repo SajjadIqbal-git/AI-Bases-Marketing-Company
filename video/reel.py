@@ -1363,33 +1363,20 @@ def logo_badge_width(width: int) -> int:
 
 
 def render_logo_badge(logo_path: Path, *, width: int, height: int, dest: Path) -> tuple[Path, int] | None:
-    """Corner logo on a soft white rounded badge, so any logo (dark, light, thin) reads on any shot.
+    """Corner logo rendered directly with transparent background (no opaque white box).
 
     Returns (png, badge_height) or None when the logo can't be loaded.
     """
-    from PIL import Image, ImageDraw, ImageFilter
-
     from video.animated.branding import load_scaled_logo
+    from video_engine.logo_system import resolve_company_transparent_logo
 
     try:
         bw = logo_badge_width(width)
-        pad = max(6, int(bw * 0.07))
-        logo = load_scaled_logo(Path(logo_path), bw - pad * 2, int(height * 0.05))
-        tile_w, tile_h = logo.width + pad * 2, logo.height + pad * 2
-        shadow = max(3, pad // 2)
-        img = Image.new("RGBA", (tile_w + shadow * 2, tile_h + shadow * 2), (0, 0, 0, 0))
-        sh = Image.new("RGBA", img.size, (0, 0, 0, 0))
-        ImageDraw.Draw(sh).rounded_rectangle(
-            [shadow, shadow + 1, shadow + tile_w, shadow + tile_h + 1], radius=pad, fill=(0, 0, 0, 70)
-        )
-        img = Image.alpha_composite(img, sh.filter(ImageFilter.GaussianBlur(radius=shadow * 0.6)))
-        ImageDraw.Draw(img).rounded_rectangle(
-            [shadow, shadow, shadow + tile_w - 1, shadow + tile_h - 1], radius=pad, fill=(255, 255, 255, 240)
-        )
-        img.alpha_composite(logo, (shadow + pad, shadow + pad))
+        resolved = resolve_company_transparent_logo(None, str(logo_path)) or str(logo_path)
+        logo = load_scaled_logo(Path(resolved), bw, int(height * 0.065)).convert("RGBA")
         dest.parent.mkdir(parents=True, exist_ok=True)
-        img.save(dest, format="PNG")
-        return dest, img.height
+        logo.save(dest, format="PNG")
+        return dest, logo.height
     except Exception as exc:  # noqa: BLE001
         logger.info("Logo badge skipped: %s", exc)
         return None
